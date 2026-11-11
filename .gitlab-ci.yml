@@ -50,14 +50,14 @@ build_image:
         exit 1
       fi
     - |
-      if [[ "$CI_COMMIT_REF_NAME" == "master" || "$CI_COMMIT_REF_NAME" == "pre" ]]; then
-        echo "Working at $CI_COMMIT_REF_NAME branch, changing svn path..."
-        SVN_REPO_URL=svn://svn-local.xmov.ai/repository/AlgModels/OmniLLM/$CI_COMMIT_REF_NAME
-        SVN_LOCAL_PATH=/data/nas/xmov_app/omni-llm/svn/$CI_COMMIT_REF_NAME
-      else
-        echo "No need to change svn path."
-      fi
-      echo "SVN_REPO_URL=$SVN_REPO_URL"
+      # if [[ "$CI_COMMIT_REF_NAME" == "master" || "$CI_COMMIT_REF_NAME" == "pre" ]]; then
+      #   echo "Working at $CI_COMMIT_REF_NAME branch, changing svn path..."
+      #   SVN_REPO_URL=svn://svn-local.xmov.ai/repository/AlgModels/OmniLLM/$CI_COMMIT_REF_NAME
+      #   SVN_LOCAL_PATH=/data/nas/xmov_app/omni-llm/svn/$CI_COMMIT_REF_NAME
+      # else
+      #   echo "No need to change svn path."
+      # fi
+      # echo "SVN_REPO_URL=$SVN_REPO_URL"
       if [ -d "$SVN_LOCAL_PATH/.svn" ]; then
         echo "SVN working copy exists. Updating..."
         svn update "$SVN_LOCAL_PATH" --username "$SVN_USERNAME" --password "$SVN_PASSWORD"
