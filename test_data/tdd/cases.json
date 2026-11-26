@@ -14,7 +14,7 @@
     "supplement": {
       "pass_rule": "all_runnable_must_pass",
       "description": "补充测试",
-      "notes": "supp-75 blocked until subject-voice extraction; score runnable only (09+279+9554).",
+      "notes": "supp-75 blocked until subject-voice extraction; score runnable only (09+279+9554+0494).",
       "shared_behavior_contract": "75 and 09 share 行为契约 when both runnable; 279 is subject-only intro"
     }
   },
@@ -1137,6 +1137,23 @@
       "notes": "2026-11-17 回归：ANSWER 必须 HIGH；第二次「跟你的交互体验是这个」是新的 HIGH 定稿，不能靠 LOW 提前答；31.0s 的误 YIELD 会在这里表现为 tts.cancel 已播 0.00s。最后一问接近视频结尾，Agent 回复/TTS 可能收不到，不算错；TTS 观察只要求前三次且没有 0.00s 取消。",
       "ic_gate": "ANSWER x4（两次交互体验都要答）；没有 0.00s TTS 取消",
       "agent_gate": "前三次 ANSWER 有正常回复和 TTS；最后一问的 Agent 回复/TTS 允许缺失（soft）"
+    },
+    {
+      "id": "supp-0494",
+      "suite": "supplement",
+      "sop": "ADD01 off-screen voice",
+      "video": "s-04943133310b-raw.mkv",
+      "modes": ["full", "face_voice"],
+      "status": "runnable",
+      "expect": "画面外的人完整问一句，镜前主体没动嘴：IC 不回答，也不打断正在播的欢迎",
+      "observations": [
+        {
+          "kind": "no_answer_or_yield_events"
+        }
+      ],
+      "source": "md#ADD01 / s-0494",
+      "notes": "2026-11-25 回归：画外音 7.4–13.2s 完成一句「为什么2026年的appec会议选择在深圳举行？」，全程 lip=LOW。旧逻辑有两种破法，同一根因：播报中还热着时 9.7s 判 YIELD 打断欢迎；播报结束后 19.2s 主体低头唇动闪 MEDIUM，这句旧转写被追认成主体并 ANSWER。ADD01 依赖口型与这句话的时间重合，迟到的唇动不能追认旧转写。",
+      "ic_gate": "no ANSWER / no YIELD for the off-screen question"
     }
   ]
 }

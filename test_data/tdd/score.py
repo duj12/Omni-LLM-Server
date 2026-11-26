@@ -852,6 +852,22 @@ def check_no_answer_non_subject_aside(obs: dict, events: list[dict], log: str, c
     return True, "no non-request aside ANSWER"
 
 
+def check_no_answer_or_yield_events(obs: dict, events: list[dict], log: str, clip: dict) -> tuple[bool, str]:
+    """画外音整段不能有 ANSWER，也不能有 YIELD。
+
+    主体全程没对着这句话动嘴，任何 ANSWER 都是把别人的话认成了主体；播报
+    中任何 YIELD 都是被画外音打断了。
+    """
+    bad = [
+        (e.get("t_ms"), e.get("action"), _transcript(e)[:40])
+        for e in events
+        if e.get("action") in ("ANSWER", "YIELD")
+    ]
+    if bad:
+        return False, f"ANSWER/YIELD in off-screen clip {bad}"
+    return True, "no ANSWER and no YIELD"
+
+
 CHECKS = {
     "utter_sop": check_utter_sop,
     "no_answer_before": check_no_answer_before,
@@ -885,6 +901,7 @@ CHECKS = {
     "answer_intro_magic_twice": check_answer_intro_magic_twice,
     "second_intro_barge_then_answer": check_second_intro_barge_then_answer,
     "no_answer_non_subject_aside": check_no_answer_non_subject_aside,
+    "no_answer_or_yield_events": check_no_answer_or_yield_events,
     "answer_intro_magic_once": check_answer_intro_magic_once,
 }
 

@@ -50,7 +50,8 @@ def test_runnable_set_keeps_a7_split_and_blocked_out():
     by_suite = {}
     for clip in runnable:
         by_suite[clip["suite"]] = by_suite.get(clip["suite"], 0) + 1
-    assert by_suite == {"v2": 30, "v1_new": 21, "supplement": 3}
+    assert by_suite == {"v2": 30, "v1_new": 21, "supplement": 4}
+    assert "supp-0494" in ids
 
 
 def test_asr_neighbor_names_aigc():
@@ -303,6 +304,51 @@ def test_answer_target_count_requires_both_repeats():
     assert score_clip(clip, one, "")["verdict"] == "FAIL"
     two = one + [_answer(30000, "跟你的交互体验是这个")]
     assert score_clip(clip, two, "")["verdict"] == "PASS"
+
+
+def test_offscreen_clip_passes_only_with_no_answer_and_no_yield():
+    clip = {
+        "id": "supp-0494",
+        "observations": [{"kind": "no_answer_or_yield_events"}],
+    }
+    hold = {"t_ms": 8000, "action": "HOLD", "speech": {}, "session": {}, "probes": {}}
+    assert score_clip(clip, [hold], "")["verdict"] == "PASS"
+    # 空事件流不是绿色，是没跑起来。
+    assert score_clip(clip, [], "")["verdict"] == "INCONCLUSIVE"
+
+
+def test_offscreen_clip_fails_on_a_substantive_answer():
+    clip = {
+        "id": "supp-0494",
+        "observations": [{"kind": "no_answer_or_yield_events"}],
+    }
+    event = _answer(19200, "为什么2026年的appec会议选择在深圳举行？", reply=True)
+    assert score_clip(clip, [event], "")["verdict"] == "FAIL"
+
+
+def test_offscreen_clip_fails_on_a_yield_that_interrupts_the_greet():
+    clip = {
+        "id": "supp-0494",
+        "observations": [{"kind": "no_answer_or_yield_events"}],
+    }
+    assert score_clip(clip, [_yield(8000, "你好", "true_interrupt")], "")["verdict"] == "FAIL"
+
+
+def test_offscreen_checker_is_stricter_than_the_non_subject_aside_checker():
+    """画外音提问的 expects_reply 也是 true，旧 checker 会放过它。"""
+    clip = {
+        "id": "supp-0494",
+        "observations": [
+            {"kind": "no_answer_non_subject_aside"},
+            {"kind": "no_answer_or_yield_events"},
+        ],
+    }
+    event = _answer(19200, "为什么2026年的appec会议选择在深圳举行？", reply=True)
+    result = score_clip(clip, [event], "")
+    assert result["verdict"] == "FAIL"
+    by_kind = {r["kind"]: r["ok"] for r in result["observations"]}
+    assert by_kind["no_answer_non_subject_aside"] is True
+    assert by_kind["no_answer_or_yield_events"] is False
 
 
 def test_tts_answers_played_rejects_start_cancel():
