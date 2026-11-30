@@ -1,0 +1,17 @@
+# 06: AGV suite 启用（41 条从 blocked 到 runnable）
+
+**What to build:** 把 AGV 的 41 条停驻期 clip 从 `blocked` 翻为 `runnable`，在 8101 影子编排上逐条回放并给出 verdict。失败时只按「语义一致」原则调整 needle、fixture 或观测，不修改判定逻辑，不新增短语或标签例外。ADD1 导航与 ADD2 点击提问没有 video，不在本 ticket 的范围内。
+
+**Blocked by:** 02（终端形态与 AGV 停驻）
+
+**Status:** ready-for-agent
+
+- [ ] `agv` suite 的 41 条 case 全部 `runnable`，可按套件或单条运行
+- [ ] 每条 verdict 来自真实回放（ADD1 / ADD2 除外），不以单测替代
+- [ ] 失败项要么修 fixture / 观测 / 转写 needle，要么登记为行为缺口；不得新增短语、同义词或 VLM 标签例外
+- [ ] 产出可复现的运行命令与结果摘要（通过数、失败清单、blocked 清单）
+- [ ] 大屏 suite 不受影响；13 / 14 / 15 保持 blocked
+
+## Comments
+
+- 2026-11-30：41 条全部转为 `runnable`，回放链路按 suite 声明 `terminal_kind: agv` 与 `media_dir: agv` 跑通；11/12/16 的 Demo2 观测已按素材实际话术对齐。本轮未全绿：TTS / ASR 出现拒连，另有 mouth-subject 锚点、YIELD 连发等行为缺口。明细、分类与 07 前置条件见 [`06-results.md`](../06-results.md)。

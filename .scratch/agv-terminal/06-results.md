@@ -1,0 +1,113 @@
+# 06 AGV suite 启用 —— 回放记录
+
+**结论：套件与回放链路已接通，41 条全部 `runnable`；本轮未全绿。** 失败项已按「fixture / 观测 / 行为缺口 / 环境」分类，留给 07 在测试数据与后端服务稳定后复跑。
+
+## 运行方式
+
+```bash
+# 影子编排（不要碰 8100）
+ORCH_PORT=8101 \
+ORCH_PY=/root/miniconda3/envs/orch105/bin/python \
+ORCH_LOG_FILE=/tmp/orch8101.log \
+ORCH_DUMP_AUDIO=/tmp/orch8101-dumps \
+bash orchestrator/run_orch_agv.sh
+
+# 单条 / 整个套件
+ORCH_REPLAY_PORT=8101 \
+ORCH_TDD_OUT=/tmp/sop_tdd_agv \
+python test_data/tdd/run_suite.py agv-01-1 agv
+```
+
+回放日志会打印 `终端形态: agv（来源 caps）`，`session.ready` 的 caps 含
+`terminal_kind:agv`；41 条都从 `test_data/agv` 取素材。
+
+## 代码改动
+
+- `orchestrator_replay.py`：`--terminal-kind`（默认 `large_screen`），写入
+  `session.start` 的 caps。
+- `test_data/tdd/run_suite.py`：suite 声明 `media_dir` 与 `terminal_kind`；
+  每条 clip 按套件声明回放，素材按终端分目录解析。
+- `test_data/tdd/cases.json`：`agv` suite 41 条 `blocked → runnable`，声明
+  `terminal_kind: agv`、`media_dir: agv`。
+- `orchestrator/tests/test_replay_modes.py`、`test_data/tdd/test_score.py`：
+  覆盖终端声明、AGV 41 条可跑、13/14/15 仍 blocked。
+
+## 结果
+
+### 第一次全量（拉取远端更新前，旧代码）
+
+`29 PASS / 12 FAIL / 0 INCONCLUSIVE`（TTS 在开头短暂拒连）。
+
+失败：`01-1, 01-2, 03-2, 03-3, 04-1, 11-3, 11-4, 11-5, 12-3, 12-4, 16-3, D15-1`。
+
+TTS 恢复后复跑 `03-2 / 03-3 / 04-1`：**3 条全 PASS**，确认第一次失败是
+播报状态缺失（`playback_active` 恒 false，StartLux 的 `barge_class` 不判），
+不是 IC 逻辑。
+
+### 拉取远端更新后的代表性复跑（9 条）
+
+`6 PASS / 3 FAIL`：`01-1, 04-1, 11-4, 12-3, 12-4, 16-3` PASS；
+`03-2, 11-3, 11-5` FAIL。
+
+### 拉取远端更新后的全量（新代码）
+
+从第 26 条起 ASR `192.168.88.101:31366` 拒连，后半段 16 条无转写、结果无效。
+**有效区间（第 1–25 条）：17 PASS / 8 FAIL**。
+
+有效区间失败：`01-2, A07-1, A07-3, A07-5, A07-6, 03-1, 04-1, A26-3`。
+第 26–41 条（11 / 12 / 16 / D22 / D15 / D17）因 ASR 不可用，**不计入结论**。
+
+## 失败分类
+
+### 已修 fixture（按素材实际话术对齐）
+
+AGV Demo2 的 11 / 12 行与 Demo1 不是同一句话，原观测沿用了大屏的
+`下班|日程` / `上班|开心|焦虑|访客`，与素材内容不符。已按
+`test_data/交互策略SOP-测试用例-移动小车.md` 的实际文案改成：
+
+| case | 素材实际话术 | 新观测 |
+|---|---|---|
+| agv-11-3 | 我来找你们西南老师，帮我联系下吧 | `老师\|联系` |
+| agv-11-4 | 我今天入职你们公司，帮我联系下吧 | `入职\|联系` |
+| agv-11-5 | 你们的西南老师呢？带我去找他！ | `老师\|找他` |
+| agv-12-3 | 我真的好生气啊，你到底要带我去哪儿？ | `生气\|哪儿` |
+| agv-12-4 | 哎呀好烦呀，我老是填不对我的名字 | `烦\|名字` |
+| agv-16-3 | Can you leave me to the meeting room?（单语轮） | `answer_count_at_least: 1` |
+
+其中 11-4 / 12-3 / 12-4 / 16-3 复跑 PASS；11-3 / 11-5 仍失败，原因见下。
+
+### 行为缺口（不在 06 改判定逻辑）
+
+- **mouth-subject 锚点清空导致不答**：AGV `face_voice` 启用 `MOUTH_SUBJECT`。
+  新 CAST-ASD 唇动下，ASR 在句首改写（例：`可以给我…` → `你可以给我…`）时
+  `speech_is_subject` 变 false，请求被 `HOLD` 住不再 `ANSWER`。
+  见到于 `03-1`、`04-1`、`11-3`。
+- **true_interrupt 后 YIELD 连发不落答**：`04-1` 在硬打断后每拍继续
+  `YIELD sop=07`，没有转入下一轮 `ANSWER`。
+- **A07 部分 clip 没有 YIELD**：`A07-1/3/5/6`，同一套策略下 `A07-2/4` 通过，
+  与打断时机 / `barge_class` 到达时序有关，需要稳定复现后再定位。
+- **SOP01 噪声置信度**：`01-2` 的 ASR 对噪声段给出 HIGH + 完整话轮，直接
+  ANSWER；SOP01 只在 `asr_confidence=LOW` 触发。属于感知输入缺口。
+- **A26-3 filler 未到 TTS**：Agent 侧未发处理中话术，IC 侧无决策异常。
+
+### 素材 / 录制缺口
+
+- `01-2`：素材里用户先说了完整可识别的问题，IC 正常作答；录音没有呈现出
+  “第一次未听清”的失败点，期望的 SOP01 无法由这段素材验证。
+- `D15-1`：素材 0.6s 起就有持续人声，`user_has_spoken` 为真，自动欢迎被抑制。
+  这段录像是“已经在对话中”，不是“陌生人停稳未开口”，不适合验证 D15。
+  `D22-1` / `D17-1` 同机同版本可正常 GREET，欢迎链路本身没问题。
+
+### 环境
+
+- TTS `192.168.88.253:31058` 与 ASR `192.168.88.101:31366` 本轮都出现过
+  拒连；失败会表现为 `playback_active=false`（不判 barge）或整场无转写。
+  07 复跑前先探这两个端口。
+
+## 给 07 的前置条件
+
+1. ASR / TTS 稳定可达；先各跑一条 `D22-1`、`03-2` 确认。
+2. 11 / 12 / 16 使用最新素材后复跑，确认 11-3 / 11-5 的话术。
+3. 行为缺口先决定是否提新 ticket（mouth-subject 锚点、YIELD 连发），
+   不要在 07 里用短语或标签补丁绕过。
+4. 13 / 14 / 15 保持 blocked；ADD1 / ADD2 继续用注入验收。
