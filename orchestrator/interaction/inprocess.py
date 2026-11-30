@@ -38,6 +38,11 @@ def activity_supported(terminal_kind: str) -> bool:
     return terminal_kind in ACTIVITY_TERMINALS
 
 
+def end_supported(terminal_kind: str) -> bool:
+    """外部结束只属于 AGV；大屏仍由用户话轮或宿主生命周期结束。"""
+    return activity_supported(terminal_kind)
+
+
 _CONF_FIELDS: dict[str, tuple[str, ...]] = {
     "apply_face": ("face_present_confidence",),
     "apply_lip": ("lip_speaking_confidence",),
@@ -261,6 +266,16 @@ class InProcessICClient:
             logger.warning("[%s] 请求欢迎失败: %s: %s",
                            self.owner_key, type(exc).__name__, exc)
             return "ignored"
+
+    def request_external_end(self) -> str:
+        """外部服务请求结束。IC 不可用或版本过旧返回 ``ignored``。"""
+        engine = self._engine
+        if not self.available or engine is None:
+            return "ignored"
+        fn = getattr(engine, "request_external_end", None)
+        if fn is None:
+            return "ignored"
+        return str(fn())
 
     def apply_activity(self, activity, *, ttl_ms: Optional[int] = None):
         """外部声明当前活动；IC 不可用或版本过旧返回 ``None``。

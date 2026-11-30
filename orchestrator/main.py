@@ -1420,6 +1420,43 @@ def create_app(cfg: Settings):
         logger.info("[%s] 外部声明活动：%s", sess.session_id, value)
         return {"ok": True, "activity": value, "session_id": sess.session_id}
 
+    @app.post("/v1/ic/end")
+    async def ic_end(request: Request):
+        """**外部服务请求结束 AGV 会话**。
+
+        IC 先播结束语（正在播报时强制打断），播完再 end_session 并通知
+        TTS 与 Agent。重复请求幂等：已结束的会话说 ``ignored``。
+        """
+        sess = _find_session(request)
+        if sess is None:
+            return JSONResponse(
+                status_code=404,
+                content={"ok": False, "status": "ignored",
+                         "error": "找不到活跃会话"
+                         "（请在 X-Session-Id 头或 ?session_id= 里指明）"})
+        from orchestrator.interaction.inprocess import end_supported
+
+        if not end_supported(sess.terminal_kind):
+            return JSONResponse(
+                status_code=409,
+                content={"ok": False, "status": "ignored",
+                         "reason": "terminal_unsupported",
+                         "terminal_kind": sess.terminal_kind,
+                         "error": f"终端 {sess.terminal_kind} 不支持外部结束",
+                         "session_id": sess.session_id})
+        ic = getattr(getattr(sess, "interaction", None), "ic", None)
+        if ic is None:
+            return JSONResponse(
+                status_code=503,
+                content={"ok": False, "status": "ignored",
+                         "reason": "ic_unavailable",
+                         "error": "本会话没有 IC（降级为直通模式）",
+                         "session_id": sess.session_id})
+        status = ic.request_external_end()
+        logger.info("[%s] 外部请求结束：%s", sess.session_id, status)
+        return {"ok": status != "ignored", "status": status,
+                "session_id": sess.session_id}
+
     # ---- 软打断：暂停 / 续播 ------------------------------------------- #
     #
     # 与 `/v1/stop` 的硬中断配对使用。IC 判「用户可能只是插了一嘴」时：
