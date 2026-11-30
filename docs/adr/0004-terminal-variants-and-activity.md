@@ -21,3 +21,10 @@
 - 观测：`SessionReady` 回显 `terminal_kind` 与生效活动；snapshot 增加活动与生效规则集；`describe()` 按终端裁剪能力（AGV 不声明 `omni.*`）。
 - 隔离：当前一个编排进程只服务一种终端；规则表随引擎实例走，不依赖进程级可变表。
 - 测试分层：大屏 388 个 IC 测试与现有 clip 原样回归；新增「终端 × 活动 × 规则」矩阵、导航切换边界、点击提问与外部结束。AGV 的 `agv` suite 覆盖 41 条可用 clip（D23 / A39 / D24 划掉，不建 case）；ADD1 导航与 ADD2 点击提问没有 video，用单元测试 + 回放注入验收。
+
+## 验证边界
+
+- 外部欢迎与导航活动都是**真实 AGV 运行时**才会产生的事件。本仓库的 `omni-llm-server` 是算法自测用的简化服务，不接真实小车，也不模拟这些事件；`/v1/ic/greet` 对 AGV `face_voice` 返回 409 即此限制，不代表 IC 不支持。
+- 本仓库负责证明 IC 侧实现正确：AGV `face_voice` 的 `EXTERNAL_GREET` 规则、导航活动的 TTL / 重置清除 / 生效规则降级。
+- 端到端验收必须在真实服务上进行：**E2EMPServer + 真实 AGV 小车**。
+
