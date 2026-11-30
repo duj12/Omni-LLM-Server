@@ -38,11 +38,24 @@ def test_unknown_mode_is_rejected():
         _args(["--audio", "x.wav", "--perception-mode", "everything"])
 
 
-def test_hello_declares_the_mode():
+def test_hello_declares_the_mode_and_terminal():
     assert orchestrator_replay.hello_caps("full") == [
-        "playback_anchor", "perception_mode:full"]
+        "playback_anchor", "perception_mode:full", "terminal_kind:large_screen"]
     assert orchestrator_replay.hello_caps("voice_only") == [
-        "playback_anchor", "perception_mode:voice_only"]
+        "playback_anchor", "perception_mode:voice_only",
+        "terminal_kind:large_screen"]
+    assert orchestrator_replay.hello_caps("face_voice", "agv") == [
+        "playback_anchor", "perception_mode:face_voice", "terminal_kind:agv"]
+
+
+def test_terminal_argument_accepts_every_kind():
+    for kind in ("large_screen", "agv", "desktop_screen"):
+        assert _args(["--audio", "x.wav", "--terminal-kind",
+                      kind]).terminal_kind == kind
+
+
+def test_terminal_argument_defaults_to_large_screen():
+    assert _args(["--audio", "x.wav"]).terminal_kind == "large_screen"
 
 
 def test_inputs_are_suppressed_by_mode():
@@ -105,3 +118,10 @@ def test_run_ids_stay_unique_across_modes():
     case = {"id": "v2-01-1"}
     assert run_suite.run_id(case, "full") == "v2-01-1"
     assert run_suite.run_id(case, "voice_only") == "v2-01-1__voice_only"
+
+
+def test_clip_plays_the_terminal_its_suite_declares():
+    """套件声明终端形态：AGV 用例在 AGV 上回放，其余沿用大屏。"""
+    assert run_suite.suite_terminal({"id": "agv-01-1", "suite": "agv"}) == "agv"
+    assert run_suite.suite_terminal({"id": "v2-01-1", "suite": "v2"}) == "large_screen"
+    assert run_suite.suite_terminal({"id": "x"}) == "large_screen"

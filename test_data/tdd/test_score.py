@@ -47,11 +47,16 @@ def test_runnable_set_keeps_a7_split_and_blocked_out():
     assert "v2-05-2" in ids
     # SOP04 只保留 04_1026.mkv 这一条。
     assert [cid for cid in ids if cid.startswith("v2-04-")] == ["v2-04-1"]
+    # SOP13/14/15 暂缓：等更完整的测试视频，blocked 不进计分。
+    for cid in ("v2-13-1", "v2-13-2", "v2-13-3", "v2-14", "v2-15"):
+        assert cid not in ids
     by_suite = {}
     for clip in runnable:
         by_suite[clip["suite"]] = by_suite.get(clip["suite"], 0) + 1
-    assert by_suite == {"v2": 30, "v1_new": 21, "supplement": 4}
+    assert by_suite == {"v2": 25, "v1_new": 21, "supplement": 4, "agv": 41}
     assert "supp-0494" in ids
+    # AGV 停驻期 41 条全部参与回放；ADD1 / ADD2 没有 video，不建 case。
+    assert len([cid for cid in ids if cid.startswith("agv-")]) == 41
 
 
 def test_asr_neighbor_names_aigc():

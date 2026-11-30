@@ -1505,9 +1505,11 @@ def _ic_event_record(msg: dict) -> dict:
 # 编排服务客户端
 # ============================================================================
 
-def hello_caps(perception_mode: str = "full") -> List[str]:
-    """session.start 的能力位：锚点协议 + 感知模式声明。"""
-    return ["playback_anchor", f"perception_mode:{perception_mode}"]
+def hello_caps(perception_mode: str = "full",
+               terminal_kind: str = "large_screen") -> List[str]:
+    """session.start 的能力位：锚点协议 + 感知模式 + 终端形态声明。"""
+    return ["playback_anchor", f"perception_mode:{perception_mode}",
+            f"terminal_kind:{terminal_kind}"]
 
 
 def frame_plan(perception_mode: str = "full") -> Tuple[bool, bool]:
@@ -1530,7 +1532,8 @@ class OrchestratorReplayClient:
                  system_prompt: str = "",
                  agent_grpc: str = "",
                  ic_enabled: Optional[bool] = None,
-                 perception_mode: str = "full") -> None:
+                 perception_mode: str = "full",
+                 terminal_kind: str = "large_screen") -> None:
         self.url = url
         self.clock = clock
         self.aec_mode = aec_mode
@@ -1547,6 +1550,8 @@ class OrchestratorReplayClient:
         self.ic_enabled = ic_enabled
         #: 本场按哪种感知模式回放：在 hello 里声明，并按它抑制输入。
         self.perception_mode = perception_mode
+        #: 本场扮演的终端形态：在 hello 里声明，服务端据此选 IC 实现。
+        self.terminal_kind = terminal_kind
         #: IC 的 Action 流（收到就记；可选落 JSONL 供 viz 工具用）
         self.ic_actions: List[dict] = []
         self._ic_fh = None
@@ -1619,7 +1624,7 @@ class OrchestratorReplayClient:
             "identity": identity or {"page": "orchestrator-replay"},
             "aec_mode": self.aec_mode,
             # ⚠️ 能力位：没有它服务端就不等 armed 承诺，参考轨退回预测落位
-            "caps": hello_caps(self.perception_mode),
+            "caps": hello_caps(self.perception_mode, self.terminal_kind),
             "seeded_delay_samples": 0,
         }
         # 高级参数：**只在有值时发**（空串 = 服务端用默认值）。
@@ -2800,7 +2805,8 @@ async def main_async(args) -> int:
         asr_params=asr_params, system_prompt=args.system_prompt,
         agent_grpc=args.agent_grpc,
         ic_enabled=(False if args.no_ic else None),
-        perception_mode=args.perception_mode)
+        perception_mode=args.perception_mode,
+        terminal_kind=args.terminal_kind)
     if asr_params:
         print(f"  ASR 参数覆盖：{asr_params}")
     if args.system_prompt:
@@ -3037,6 +3043,13 @@ def build_parser() -> argparse.ArgumentParser:
         choices=list(PERCEPTION_MODES),
         help="本场回放的感知模式（默认 full）。voice_only 不送任何视频帧，"
              "face_voice 不送 Omni 帧；模式会写进 session.start 的 caps")
+    # ---- 终端形态 ----
+    # 服务端按它选择 IC 实现（大屏 / AGV / 桌面小屏），在 caps 里声明。
+    from interaction.terminal import TerminalKind
+    p.add_argument(
+        "--terminal-kind", default="large_screen",
+        choices=[kind.value for kind in TerminalKind],
+        help="本场扮演的终端形态（默认 large_screen）；AGV 用例传 agv")
     return p
 
 

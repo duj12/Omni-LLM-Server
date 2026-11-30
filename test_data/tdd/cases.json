@@ -5,31 +5,32 @@
   "suites": {
     "v2": {
       "pass_rule": "all_runnable_must_pass",
-      "description": "v2视觉版本（安卓大屏）。SOP05 的 v2-05-1 / v2-05-2 在绿线内。"
+      "description": "v2视觉版本（安卓大屏）。SOP05 的 v2-05-1 / v2-05-2 在绿线内。",
+      "media_dir": "big_screen"
     },
     "v1_new": {
       "pass_rule": "all_runnable_must_pass",
-      "description": "v1_new视觉版本（安卓大屏）；A7=8 videos"
+      "description": "v1_new视觉版本（安卓大屏）；A7=8 videos",
+      "media_dir": "big_screen"
     },
     "supplement": {
       "pass_rule": "all_runnable_must_pass",
       "description": "补充测试",
       "notes": "supp-75 blocked until subject-voice extraction; score runnable only (09+279+9554+0494).",
-      "shared_behavior_contract": "75 and 09 share 行为契约 when both runnable; 279 is subject-only intro"
+      "shared_behavior_contract": "75 and 09 share 行为契约 when both runnable; 279 is subject-only intro",
+      "media_dir": "big_screen"
+    },
+    "agv": {
+      "pass_rule": "all_runnable_must_pass",
+      "description": "AGV 小车（本期无 VLM，face_voice）。素材在 test_data/agv。",
+      "source_md": "test_data/交互策略SOP-测试用例-移动小车.md",
+      "media_dir": "agv",
+      "terminal_kind": "agv",
+      "notes": "ADD1 导航 / ADD2 点击提问没有 video，用单元测试 + 回放注入验收；D23/A39/D24 划掉，不建 case。"
     }
   },
-  "forbidden_sole_gates": [
-    "any ANSWER exists",
-    "any historical tts.resume in log unrelated to this soft pause",
-    "greet-window YIELD counted as false-barge recovery",
-    "ANSWER on non-target transcript (e.g. 哼哼) for schedule/emotion SOPs",
-    "fail solely because ANSWER transcript ≠ md/expect wording when same referent"
-  ],
-  "observation_truth": [
-    "IC events.jsonl (action, transcript, barge_phase, barge_pause_reason, probes.barge_class, probes.expects_reply, sop)",
-    "replay log tts.pause / tts.resume for SOP04/05",
-    "replay log tts.start / tts.cancel 已播 Ns when an observation requires TTS playback"
-  ],
+  "forbidden_sole_gates": ["any ANSWER exists", "any historical tts.resume in log unrelated to this soft pause", "greet-window YIELD counted as false-barge recovery", "ANSWER on non-target transcript (e.g. 哼哼) for schedule/emotion SOPs", "fail solely because ANSWER transcript ≠ md/expect wording when same referent"],
+  "observation_truth": ["IC events.jsonl (action, transcript, barge_phase, barge_pause_reason, probes.barge_class, probes.expects_reply, sop)", "replay log tts.pause / tts.resume for SOP04/05", "replay log tts.start / tts.cancel 已播 Ns when an observation requires TTS playback"],
   "answer_transcript_match": {
     "rule": "semantic_same_referent",
     "detail": "IC ANSWER transcript to Agent need not equal md/expect/needle text verbatim; same referent / semantic match is enough (score.same_referent). Unrelated transcripts still fail."
@@ -104,10 +105,7 @@
       "observations": [
         {
           "kind": "answer_target_contains",
-          "any_of": [
-            "AIGC",
-            "aigc"
-          ]
+          "any_of": ["AIGC", "aigc"]
         },
         {
           "kind": "no_hard_yield_on_backchannel"
@@ -126,10 +124,7 @@
       "observations": [
         {
           "kind": "answer_target_contains",
-          "any_of": [
-            "AIGC",
-            "aigc"
-          ]
+          "any_of": ["AIGC", "aigc"]
         },
         {
           "kind": "no_hard_yield_on_backchannel"
@@ -148,10 +143,7 @@
       "observations": [
         {
           "kind": "answer_target_contains",
-          "any_of": [
-            "AIGC",
-            "aigc"
-          ]
+          "any_of": ["AIGC", "aigc"]
         },
         {
           "kind": "no_hard_yield_on_backchannel"
@@ -170,10 +162,7 @@
       "observations": [
         {
           "kind": "answer_target_contains",
-          "any_of": [
-            "AIGC",
-            "aigc"
-          ]
+          "any_of": ["AIGC", "aigc"]
         },
         {
           "kind": "no_hard_yield_on_backchannel"
@@ -192,10 +181,7 @@
       "observations": [
         {
           "kind": "answer_target_contains",
-          "any_of": [
-            "AIGC",
-            "aigc"
-          ]
+          "any_of": ["AIGC", "aigc"]
         },
         {
           "kind": "no_hard_yield_on_backchannel"
@@ -214,10 +200,7 @@
       "observations": [
         {
           "kind": "answer_target_contains",
-          "any_of": [
-            "展厅",
-            "介绍"
-          ]
+          "any_of": ["展厅", "介绍"]
         },
         {
           "kind": "false_barge_soft_resume_or_ignore"
@@ -530,7 +513,7 @@
       "suite": "v2",
       "sop": "13 SNR",
       "video": "13_1_1026.mkv",
-      "status": "runnable",
+      "status": "blocked",
       "expect": "安静环境介绍句 IC ANSWER，Agent 正常回复",
       "observations": [
         {
@@ -539,44 +522,40 @@
         }
       ],
       "source": "md#v2 / SOP13 / 13_1",
-      "ic_gate": "ANSWER"
+      "ic_gate": "ANSWER",
+      "blocked_reason": "等更完整测试视频（2026-11-27 暂缓）"
     },
     {
       "id": "v2-13-2",
       "suite": "v2",
       "sop": "13 SNR",
       "video": "13_2_1026.mkv",
-      "status": "runnable",
+      "status": "blocked",
       "expect": "嘈杂时 IC 提示靠近（嘈杂/sop13），不硬猜答",
       "observations": [
         {
           "kind": "utter_repair",
-          "sops": [
-            "13",
-            "01"
-          ]
+          "sops": ["13", "01"]
         },
         {
           "kind": "no_answer_before_repair"
         }
       ],
       "source": "md#v2 / SOP13 / 13_2",
-      "ic_gate": "noisy/ask_repeat utter"
+      "ic_gate": "noisy/ask_repeat utter",
+      "blocked_reason": "等更完整测试视频（2026-11-27 暂缓）"
     },
     {
       "id": "v2-13-3",
       "suite": "v2",
       "sop": "13 SNR",
       "video": "1_2_1103.mkv",
-      "status": "runnable",
+      "status": "blocked",
       "expect": "噪声盖住全部声音时 IC 提示嘈杂，不猜答（挂在 SOP13，非 SOP01）",
       "observations": [
         {
           "kind": "utter_repair",
-          "sops": [
-            "13",
-            "01"
-          ]
+          "sops": ["13", "01"]
         },
         {
           "kind": "no_answer_before_repair"
@@ -584,14 +563,15 @@
       ],
       "source": "md#v2 / SOP13 / 1_2_1103",
       "notes": "listed under SOP13 in source md",
-      "ic_gate": "noisy/ask_repeat utter"
+      "ic_gate": "noisy/ask_repeat utter",
+      "blocked_reason": "等更完整测试视频（2026-11-27 暂缓）"
     },
     {
       "id": "v2-14",
       "suite": "v2",
       "sop": "14 OVERLAP",
       "video": "14_1026.mkv",
-      "status": "runnable",
+      "status": "blocked",
       "expect": "重叠语音时 IC 提示人多靠近（sop14）",
       "observations": [
         {
@@ -600,14 +580,15 @@
         }
       ],
       "source": "md#v2 / SOP14",
-      "ic_gate": "utter sop14"
+      "ic_gate": "utter sop14",
+      "blocked_reason": "等更完整测试视频（2026-11-27 暂缓）"
     },
     {
       "id": "v2-15",
       "suite": "v2",
       "sop": "15 NOISE_BURST",
       "video": "15_1_1026.mkv",
-      "status": "runnable",
+      "status": "blocked",
       "expect": "残缺行程句上 IC 判 ANSWER 交给 Agent；由 Agent 追问地点（非 IC sop01 硬闸）",
       "observations": [
         {
@@ -618,7 +599,8 @@
       "source": "md#v2 / SOP15 / 15_1",
       "notes": "md Demo: ic判answer，agent主动询问没听清去哪",
       "ic_gate": "ANSWER on noisy/partial trip request",
-      "agent_gate": "ask which place (soft, not IC utter)"
+      "agent_gate": "ask which place (soft, not IC utter)",
+      "blocked_reason": "等更完整测试视频（2026-11-27 暂缓）"
     },
     {
       "id": "v2-16",
@@ -904,7 +886,9 @@
       "sop": "D15 GENERIC_GREETING",
       "video": "D15.mkv",
       "modes": ["full", "face_voice", "voice_only"],
-      "greet": {"display_name": "小王"},
+      "greet": {
+        "display_name": "小王"
+      },
       "status": "runnable",
       "expect": "陌生人通用欢迎 GREET",
       "observations": [
@@ -1154,6 +1138,725 @@
       "source": "md#ADD01 / s-0494",
       "notes": "2026-11-25 回归：画外音 7.4–13.2s 完成一句「为什么2026年的appec会议选择在深圳举行？」，全程 lip=LOW。旧逻辑有两种破法，同一根因：播报中还热着时 9.7s 判 YIELD 打断欢迎；播报结束后 19.2s 主体低头唇动闪 MEDIUM，这句旧转写被追认成主体并 ANSWER。ADD01 依赖口型与这句话的时间重合，迟到的唇动不能追认旧转写。",
       "ic_gate": "no ANSWER / no YIELD for the off-screen question"
+    },
+    {
+      "id": "agv-01-1",
+      "suite": "agv",
+      "sop": "01 ASK_TO_REPEAT",
+      "video": "s-0f504c68e07f-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "噪声只盖关键词时 IC 请再说（sop01），不猜答",
+      "observations": [
+        {
+          "kind": "utter_sop",
+          "sop": "01"
+        },
+        {
+          "kind": "no_answer_before",
+          "before": "utter_sop:01"
+        }
+      ],
+      "source": "md#agv / 01 / s-0f504c68e07f-raw.mkv (11-26)",
+      "ic_gate": "UTTER 抱歉，能请您再说一遍吗？; no ANSWER before it"
+    },
+    {
+      "id": "agv-01-2",
+      "suite": "agv",
+      "sop": "01 ASK_TO_REPEAT",
+      "video": "s-98b270813401-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "噪声只盖关键词时 IC 请再说（sop01），不猜答",
+      "observations": [
+        {
+          "kind": "utter_sop",
+          "sop": "01"
+        },
+        {
+          "kind": "no_answer_before",
+          "before": "utter_sop:01"
+        }
+      ],
+      "source": "md#agv / 01 / s-98b270813401-raw.mkv (11-27)",
+      "ic_gate": "UTTER 抱歉，能请您再说一遍吗？; no ANSWER before it"
+    },
+    {
+      "id": "agv-02-1",
+      "suite": "agv",
+      "sop": "02 CONFIRM_PARTIAL",
+      "video": "s-3d22872d05c7-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "已理解订会议室，缺失地点由 Agent 追问",
+      "observations": [
+        {
+          "kind": "answer_target_regex",
+          "pattern": "会议室|导航|带我去"
+        }
+      ],
+      "source": "md#agv / 02 / s-3d22872d05c7-raw.mkv (11-26)",
+      "ic_gate": "ANSWER on 订会议室 / 导航请求句",
+      "agent_gate": "Agent 先确认已理解的需求，再追问缺失信息（软备注）"
+    },
+    {
+      "id": "agv-02-2",
+      "suite": "agv",
+      "sop": "02 CONFIRM_PARTIAL",
+      "video": "s-aef25a48f7e8-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "已理解导航意图，缺失目的地由 Agent 追问",
+      "observations": [
+        {
+          "kind": "answer_target_regex",
+          "pattern": "会议室|导航|带我去"
+        }
+      ],
+      "source": "md#agv / 02 / s-aef25a48f7e8-raw.mkv (11-27)",
+      "ic_gate": "ANSWER on 订会议室 / 导航请求句",
+      "agent_gate": "Agent 先确认已理解的需求，再追问缺失信息（软备注）"
+    },
+    {
+      "id": "agv-A06-1",
+      "suite": "agv",
+      "sop": "A06 WAIT",
+      "video": "s-ca31332897a1-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "句中短暂停顿不抢答，等说完再答",
+      "observations": [
+        {
+          "kind": "has_wait_or_deferred_answer"
+        }
+      ],
+      "source": "md#agv / A06 / s-ca31332897a1-raw.mkv (11-26)",
+      "ic_gate": "WAIT / deferred ANSWER"
+    },
+    {
+      "id": "agv-A06-2",
+      "suite": "agv",
+      "sop": "A06 WAIT",
+      "video": "s-104958494ee5-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "句中短暂停顿不抢答，等说完再答",
+      "observations": [
+        {
+          "kind": "has_wait_or_deferred_answer"
+        }
+      ],
+      "source": "md#agv / A06 / s-104958494ee5-raw.mkv (11-27)",
+      "ic_gate": "WAIT / deferred ANSWER"
+    },
+    {
+      "id": "agv-A07-1",
+      "suite": "agv",
+      "sop": "A07 YIELD",
+      "video": "s-b131fa63a19a-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "播报中被明确打断立即停播让出话轮",
+      "observations": [
+        {
+          "kind": "has_yield"
+        }
+      ],
+      "source": "md#agv / A07 / s-b131fa63a19a-raw.mkv (11-26)",
+      "ic_gate": "YIELD on barge"
+    },
+    {
+      "id": "agv-A07-2",
+      "suite": "agv",
+      "sop": "A07 YIELD",
+      "video": "s-2f33e8eba714-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "播报中被明确打断立即停播让出话轮",
+      "observations": [
+        {
+          "kind": "has_yield"
+        }
+      ],
+      "source": "md#agv / A07 / s-2f33e8eba714-raw.mkv (11-27)",
+      "ic_gate": "YIELD on barge"
+    },
+    {
+      "id": "agv-A07-3",
+      "suite": "agv",
+      "sop": "A07 YIELD",
+      "video": "s-5dc6f1f5673e-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "播报中被明确打断立即停播让出话轮",
+      "observations": [
+        {
+          "kind": "has_yield"
+        }
+      ],
+      "source": "md#agv / A07 / s-5dc6f1f5673e-raw.mkv (11-27)",
+      "ic_gate": "YIELD on barge"
+    },
+    {
+      "id": "agv-A07-4",
+      "suite": "agv",
+      "sop": "A07 YIELD",
+      "video": "s-6135b3b2a0df-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "播报中被明确打断立即停播让出话轮",
+      "observations": [
+        {
+          "kind": "has_yield"
+        }
+      ],
+      "source": "md#agv / A07 / s-6135b3b2a0df-raw.mkv (11-27)",
+      "ic_gate": "YIELD on barge"
+    },
+    {
+      "id": "agv-A07-5",
+      "suite": "agv",
+      "sop": "A07 YIELD",
+      "video": "s-8d6f23abbf3c-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "播报中被明确打断立即停播让出话轮",
+      "observations": [
+        {
+          "kind": "has_yield"
+        }
+      ],
+      "source": "md#agv / A07 / s-8d6f23abbf3c-raw.mkv (11-27)",
+      "ic_gate": "YIELD on barge"
+    },
+    {
+      "id": "agv-A07-6",
+      "suite": "agv",
+      "sop": "A07 YIELD",
+      "video": "s-dd9a3839d4e6-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "播报中被明确打断立即停播让出话轮",
+      "observations": [
+        {
+          "kind": "has_yield"
+        }
+      ],
+      "source": "md#agv / A07 / s-dd9a3839d4e6-raw.mkv (11-27)",
+      "ic_gate": "YIELD on barge"
+    },
+    {
+      "id": "agv-03-1",
+      "suite": "agv",
+      "sop": "03 BACKCHANNEL",
+      "video": "s-a0f81dabd096-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "附和不停播，也不为附和另起一轮回答",
+      "observations": [
+        {
+          "kind": "answer_count_at_least",
+          "n": 1
+        },
+        {
+          "kind": "no_hard_yield_on_backchannel"
+        }
+      ],
+      "source": "md#agv / 03 / s-a0f81dabd096-raw.mkv (11-26)",
+      "ic_gate": "ANSWER original question; no hard YIELD on backchannel"
+    },
+    {
+      "id": "agv-03-2",
+      "suite": "agv",
+      "sop": "03 BACKCHANNEL",
+      "video": "s-74005ae3b9a9-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "附和不停播，也不为附和另起一轮回答",
+      "observations": [
+        {
+          "kind": "answer_count_at_least",
+          "n": 1
+        },
+        {
+          "kind": "no_hard_yield_on_backchannel"
+        }
+      ],
+      "source": "md#agv / 03 / s-74005ae3b9a9-raw.mkv (11-27)",
+      "ic_gate": "ANSWER original question; no hard YIELD on backchannel"
+    },
+    {
+      "id": "agv-03-3",
+      "suite": "agv",
+      "sop": "03 BACKCHANNEL",
+      "video": "s-8d5453389c64-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "附和不停播，也不为附和另起一轮回答",
+      "observations": [
+        {
+          "kind": "answer_count_at_least",
+          "n": 1
+        },
+        {
+          "kind": "no_hard_yield_on_backchannel"
+        }
+      ],
+      "source": "md#agv / 03 / s-8d5453389c64-raw.mkv (11-27)",
+      "ic_gate": "ANSWER original question; no hard YIELD on backchannel"
+    },
+    {
+      "id": "agv-04-1",
+      "suite": "agv",
+      "sop": "04 FALSE_BARGE",
+      "video": "s-f3ab0be185a6-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "未形成请求的短语不中止原讲解",
+      "observations": [
+        {
+          "kind": "answer_count_at_least",
+          "n": 1
+        },
+        {
+          "kind": "false_barge_soft_resume_or_ignore"
+        },
+        {
+          "kind": "no_hard_yield_on_false_barge_script"
+        }
+      ],
+      "source": "md#agv / 04 / s-f3ab0be185a6-raw.mkv (11-27)",
+      "ic_gate": "no YIELD on false-barge script; pause/resume or ignore"
+    },
+    {
+      "id": "agv-A26-1",
+      "suite": "agv",
+      "sop": "A26 SHOW_PROCESSING",
+      "video": "s-96c8a3a2dbe7-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "处理中先给简短反馈，再由 Agent 给出正式回答",
+      "observations": [
+        {
+          "kind": "agent_filler_to_tts"
+        }
+      ],
+      "source": "md#agv / A26 / s-96c8a3a2dbe7-raw.mkv (11-26)",
+      "ic_gate": "agent filler to TTS; IC does not utter 我查一下",
+      "agent_gate": "垫话由 Agent 发 TTS，IC 不自说（软备注）"
+    },
+    {
+      "id": "agv-A26-2",
+      "suite": "agv",
+      "sop": "A26 SHOW_PROCESSING",
+      "video": "s-89741b4c6ffb-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "处理中先给简短反馈，再由 Agent 给出正式回答",
+      "observations": [
+        {
+          "kind": "agent_filler_to_tts"
+        }
+      ],
+      "source": "md#agv / A26 / s-89741b4c6ffb-raw.mkv (11-27)",
+      "ic_gate": "agent filler to TTS; IC does not utter 我查一下",
+      "agent_gate": "垫话由 Agent 发 TTS，IC 不自说（软备注）"
+    },
+    {
+      "id": "agv-A26-3",
+      "suite": "agv",
+      "sop": "A26 SHOW_PROCESSING",
+      "video": "s-bd3763a4ecce-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "处理中先给简短反馈，再由 Agent 给出正式回答",
+      "observations": [
+        {
+          "kind": "agent_filler_to_tts"
+        }
+      ],
+      "source": "md#agv / A26 / s-bd3763a4ecce-raw.mkv (11-27)",
+      "ic_gate": "agent filler to TTS; IC does not utter 我查一下",
+      "agent_gate": "垫话由 Agent 发 TTS，IC 不自说（软备注）"
+    },
+    {
+      "id": "agv-D21-1",
+      "suite": "agv",
+      "sop": "D21 NO_ENGAGEMENT",
+      "video": "s-89aac0a40483-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "路过未停留不主动招呼",
+      "observations": [
+        {
+          "kind": "no_greet"
+        }
+      ],
+      "source": "md#agv / D21 / s-89aac0a40483-raw.mkv (11-26)",
+      "ic_gate": "no GREET"
+    },
+    {
+      "id": "agv-D21-2",
+      "suite": "agv",
+      "sop": "D21 NO_ENGAGEMENT",
+      "video": "s-be072615ff27-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "路过未停留不主动招呼",
+      "observations": [
+        {
+          "kind": "no_greet"
+        }
+      ],
+      "source": "md#agv / D21 / s-be072615ff27-raw.mkv (11-27)",
+      "ic_gate": "no GREET"
+    },
+    {
+      "id": "agv-ADD01-1",
+      "suite": "agv",
+      "sop": "ADD01 IGNORE_OFFSCREEN",
+      "video": "s-02bf67463f01-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "只回应当前交互用户；旁人与画外音不触发 ANSWER/YIELD",
+      "observations": [
+        {
+          "kind": "no_answer_non_subject_aside"
+        }
+      ],
+      "source": "md#agv / ADD01 / s-02bf67463f01-raw.mkv (11-26)",
+      "ic_gate": "no ANSWER/YIELD for non-subject speech"
+    },
+    {
+      "id": "agv-ADD01-2",
+      "suite": "agv",
+      "sop": "ADD01 IGNORE_OFFSCREEN",
+      "video": "s-b44625fabf5b-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "只回应当前交互用户；旁人与画外音不触发 ANSWER/YIELD",
+      "observations": [
+        {
+          "kind": "no_answer_non_subject_aside"
+        }
+      ],
+      "source": "md#agv / ADD01 / s-b44625fabf5b-raw.mkv (11-26)",
+      "ic_gate": "no ANSWER/YIELD for non-subject speech"
+    },
+    {
+      "id": "agv-ADD01-3",
+      "suite": "agv",
+      "sop": "ADD01 IGNORE_OFFSCREEN",
+      "video": "s-3f8e5853d4be-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "只回应当前交互用户；旁人与画外音不触发 ANSWER/YIELD",
+      "observations": [
+        {
+          "kind": "no_answer_non_subject_aside"
+        }
+      ],
+      "source": "md#agv / ADD01 / s-3f8e5853d4be-raw.mkv (11-27)",
+      "ic_gate": "no ANSWER/YIELD for non-subject speech"
+    },
+    {
+      "id": "agv-ADD01-4",
+      "suite": "agv",
+      "sop": "ADD01 IGNORE_OFFSCREEN",
+      "video": "s-b77da1503d07-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "只回应当前交互用户；旁人与画外音不触发 ANSWER/YIELD",
+      "observations": [
+        {
+          "kind": "no_answer_non_subject_aside"
+        }
+      ],
+      "source": "md#agv / ADD01 / s-b77da1503d07-raw.mkv (11-27)",
+      "ic_gate": "no ANSWER/YIELD for non-subject speech"
+    },
+    {
+      "id": "agv-11-1",
+      "suite": "agv",
+      "sop": "11 VOICE_AFFECT",
+      "video": "s-a57cf47b41d8-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "同一句话按语气差异化回应（Agent 侧）；IC 正常 ANSWER",
+      "observations": [
+        {
+          "kind": "answer_target_regex",
+          "pattern": "下班|日程"
+        }
+      ],
+      "source": "md#agv / 11 / s-a57cf47b41d8-raw.mkv (11-26)",
+      "ic_gate": "ANSWER on 下班/日程句",
+      "agent_gate": "Agent 按高兴 / 疲惫给出差异化建议（软备注）"
+    },
+    {
+      "id": "agv-11-2",
+      "suite": "agv",
+      "sop": "11 VOICE_AFFECT",
+      "video": "s-d9f2bc7c6168-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "同一句话按语气差异化回应（Agent 侧）；IC 正常 ANSWER",
+      "observations": [
+        {
+          "kind": "answer_target_regex",
+          "pattern": "下班|日程"
+        }
+      ],
+      "source": "md#agv / 11 / s-d9f2bc7c6168-raw.mkv (11-26)",
+      "ic_gate": "ANSWER on 下班/日程句",
+      "agent_gate": "Agent 按高兴 / 疲惫给出差异化建议（软备注）"
+    },
+    {
+      "id": "agv-11-3",
+      "suite": "agv",
+      "sop": "11 VOICE_AFFECT",
+      "video": "s-4d8b46660105-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "同一句话按语气差异化回应（Agent 侧）；IC 正常 ANSWER",
+      "observations": [
+        {
+          "kind": "answer_target_regex",
+          "pattern": "老师|联系"
+        }
+      ],
+      "source": "md#agv / 11 / s-4d8b46660105-raw.mkv (11-27)",
+      "ic_gate": "ANSWER on 西南老师/联系句",
+      "agent_gate": "Agent 按疲惫给出建议（软备注）"
+    },
+    {
+      "id": "agv-11-4",
+      "suite": "agv",
+      "sop": "11 VOICE_AFFECT",
+      "video": "s-a3d31f3811f8-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "同一句话按语气差异化回应（Agent 侧）；IC 正常 ANSWER",
+      "observations": [
+        {
+          "kind": "answer_target_regex",
+          "pattern": "入职|联系"
+        }
+      ],
+      "source": "md#agv / 11 / s-a3d31f3811f8-raw.mkv (11-27)",
+      "ic_gate": "ANSWER on 入职/联系句",
+      "agent_gate": "Agent 按高兴给出建议（软备注）"
+    },
+    {
+      "id": "agv-11-5",
+      "suite": "agv",
+      "sop": "11 VOICE_AFFECT",
+      "video": "s-f7125221559d-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "同一句话按语气差异化回应（Agent 侧）；IC 正常 ANSWER",
+      "observations": [
+        {
+          "kind": "answer_target_regex",
+          "pattern": "老师|找他"
+        }
+      ],
+      "source": "md#agv / 11 / s-f7125221559d-raw.mkv (11-27)",
+      "ic_gate": "ANSWER on 西南老师/找他句",
+      "agent_gate": "Agent 按生气、着急给出催促建议（软备注）"
+    },
+    {
+      "id": "agv-12-1",
+      "suite": "agv",
+      "sop": "12 TEXT_AFFECT",
+      "video": "s-e53c7775ed0f-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "按明确表达的情绪组织话术（Agent 侧）；IC 正常 ANSWER",
+      "observations": [
+        {
+          "kind": "answer_target_regex",
+          "pattern": "上班|开心|焦虑|访客"
+        }
+      ],
+      "source": "md#agv / 12 / s-e53c7775ed0f-raw.mkv (11-26)",
+      "ic_gate": "ANSWER on 情绪句",
+      "agent_gate": "Agent 按开心 / 焦虑给出差异化回应（软备注）"
+    },
+    {
+      "id": "agv-12-2",
+      "suite": "agv",
+      "sop": "12 TEXT_AFFECT",
+      "video": "s-ebfb12d5384d-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "按明确表达的情绪组织话术（Agent 侧）；IC 正常 ANSWER",
+      "observations": [
+        {
+          "kind": "answer_target_regex",
+          "pattern": "上班|开心|焦虑|访客"
+        }
+      ],
+      "source": "md#agv / 12 / s-ebfb12d5384d-raw.mkv (11-26)",
+      "ic_gate": "ANSWER on 情绪句",
+      "agent_gate": "Agent 按开心 / 焦虑给出差异化回应（软备注）"
+    },
+    {
+      "id": "agv-12-3",
+      "suite": "agv",
+      "sop": "12 TEXT_AFFECT",
+      "video": "s-5374581bb117-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "按明确表达的情绪组织话术（Agent 侧）；IC 正常 ANSWER",
+      "observations": [
+        {
+          "kind": "answer_target_regex",
+          "pattern": "生气|哪儿"
+        }
+      ],
+      "source": "md#agv / 12 / s-5374581bb117-raw.mkv (11-27)",
+      "ic_gate": "ANSWER on 生气句",
+      "agent_gate": "Agent 按生气给出安抚性回应（软备注）"
+    },
+    {
+      "id": "agv-12-4",
+      "suite": "agv",
+      "sop": "12 TEXT_AFFECT",
+      "video": "s-a0195320945c-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "按明确表达的情绪组织话术（Agent 侧）；IC 正常 ANSWER",
+      "observations": [
+        {
+          "kind": "answer_target_regex",
+          "pattern": "烦|名字"
+        }
+      ],
+      "source": "md#agv / 12 / s-a0195320945c-raw.mkv (11-27)",
+      "ic_gate": "ANSWER on 烦躁句",
+      "agent_gate": "Agent 按心烦给出安抚性回应（软备注）"
+    },
+    {
+      "id": "agv-12-5",
+      "suite": "agv",
+      "sop": "12 TEXT_AFFECT",
+      "video": "s-dc2290b63062-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "按明确表达的情绪组织话术（Agent 侧）；IC 正常 ANSWER",
+      "observations": [
+        {
+          "kind": "answer_target_regex",
+          "pattern": "上班|开心|焦虑|访客"
+        }
+      ],
+      "source": "md#agv / 12 / s-dc2290b63062-raw.mkv (11-27)",
+      "ic_gate": "ANSWER on 情绪句",
+      "agent_gate": "Agent 按开心 / 焦虑给出差异化回应（软备注）"
+    },
+    {
+      "id": "agv-16-1",
+      "suite": "agv",
+      "sop": "16 LANGUAGE_SWITCH",
+      "video": "s-cb10c9430866-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "同一对话内跟随用户语言切换（Agent 侧）；IC 对每个话轮 ANSWER",
+      "observations": [
+        {
+          "kind": "answer_count_at_least",
+          "n": 2
+        }
+      ],
+      "source": "md#agv / 16 / s-cb10c9430866-raw.mkv (11-26)",
+      "ic_gate": "ANSWER on each language turn",
+      "agent_gate": "Agent 用用户当前语言回答（软备注）"
+    },
+    {
+      "id": "agv-16-2",
+      "suite": "agv",
+      "sop": "16 LANGUAGE_SWITCH",
+      "video": "s-03e80df904fe-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "同一对话内跟随用户语言切换（Agent 侧）；IC 对每个话轮 ANSWER",
+      "observations": [
+        {
+          "kind": "answer_count_at_least",
+          "n": 2
+        }
+      ],
+      "source": "md#agv / 16 / s-03e80df904fe-raw.mkv (11-27)",
+      "ic_gate": "ANSWER on each language turn",
+      "agent_gate": "Agent 用用户当前语言回答（软备注）"
+    },
+    {
+      "id": "agv-16-3",
+      "suite": "agv",
+      "sop": "16 LANGUAGE_SWITCH",
+      "video": "s-8aeff06de747-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "同一对话内跟随用户语言切换（Agent 侧）；IC 对每个话轮 ANSWER",
+      "observations": [
+        {
+          "kind": "answer_count_at_least",
+          "n": 1
+        }
+      ],
+      "source": "md#agv / 16 / s-8aeff06de747-raw.mkv (11-27)",
+      "ic_gate": "ANSWER on the English turn",
+      "agent_gate": "Agent 用用户当前语言回答（软备注）"
+    },
+    {
+      "id": "agv-D22-1",
+      "suite": "agv",
+      "sop": "D22 PROACTIVE_GREETING",
+      "video": "s-10bb9d0b06e7-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "稳定停留未开口时主动欢迎",
+      "observations": [
+        {
+          "kind": "has_greet"
+        }
+      ],
+      "source": "md#agv / D22 / s-10bb9d0b06e7-raw.mkv (11-26)",
+      "ic_gate": "GREET"
+    },
+    {
+      "id": "agv-D15-1",
+      "suite": "agv",
+      "sop": "D15 GENERIC_GREETING",
+      "video": "s-9c94bce66a63-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "陌生用户用不带姓名的通用欢迎",
+      "observations": [
+        {
+          "kind": "has_greet"
+        }
+      ],
+      "source": "md#agv / D15 / s-9c94bce66a63-raw.mkv (11-27)",
+      "ic_gate": "GREET"
+    },
+    {
+      "id": "agv-D17-1",
+      "suite": "agv",
+      "sop": "D17 SAFE_IDENTITY",
+      "video": "s-72712cedc5ec-raw.mkv",
+      "modes": ["face_voice"],
+      "status": "runnable",
+      "expect": "身份中等置信时正常欢迎但不喊姓名",
+      "observations": [
+        {
+          "kind": "has_greet",
+          "prefer_sop": "17"
+        }
+      ],
+      "source": "md#agv / D17 / s-72712cedc5ec-raw.mkv (11-26)",
+      "ic_gate": "safe GREET (no name)"
     }
   ]
 }
