@@ -158,7 +158,8 @@ class InteractionDownstream:
                  omni_state: bool = False,
                  state_conf_in_text: bool = True,
                  state_slots: str = "",
-                 perception_mode: str = "full") -> None:
+                 perception_mode: str = "full",
+                 terminal_kind: str = "large_screen") -> None:
         self._desc_enabled = bool(omni_describe)
         #: state head 是否在跑（`ORCH_STATE_HEAD`）。**只影响发布节奏**：
         #: 开 ⇒ 视觉快照由 `OmniState` 那一侧统一发布，文本描述只更新
@@ -223,6 +224,8 @@ class InteractionDownstream:
         if (ic_mode or "inprocess").strip().lower() != "inprocess":
             raise ValueError("InteractionCore is an in-process algorithm; ORCH_IC_MODE=grpc is retired")
         self.ic_mode = "inprocess"
+        #: 本会话当前活动（停驻 / 导航）。IC 重置会清掉，会话开始时重新断言。
+        self._activity = "idle"
         self.session_id = session_id
         self._events = queue.SimpleQueue()
         self._feedback = {}
@@ -238,7 +241,8 @@ class InteractionDownstream:
             session_id,
             on_agent_event=lambda event: self._events.put(("action", event)),
             on_expression_event=lambda event: self._events.put(("expression", event)),
-            perception_mode=perception_mode)
+            perception_mode=perception_mode,
+            terminal_kind=terminal_kind)
         self.agent = self._make_agent()
         #: `(action_type, sop, text)` 回调 —— 给 UI/日志用（可选）
         self._on_action = on_action
@@ -289,7 +293,15 @@ class InteractionDownstream:
             #: 关 —— 见 config 的说明）。
             "omni_describe": self._desc_enabled,
             "omni_state": self._state_enabled,
+            "terminal_kind": getattr(self.ic, "terminal_kind", "large_screen"),
         }
+
+    def apply_activity(self, activity, *, ttl_ms: Optional[int] = None):
+        """外部声明当前活动并转给 IC；编排侧记住它以便会话重置后重放。"""
+        value = self.ic.apply_activity(activity, ttl_ms=ttl_ms)
+        if value is not None:
+            self._activity = value
+        return value
 
     async def on_session_start(self, ctx) -> List[DownstreamAction]:
         """会话启动。
@@ -312,6 +324,9 @@ class InteractionDownstream:
         #    ⚠️ 用 `reset_session`（**不通知** agent/TTS），不是 `end_session`
         #       —— 后者是"用户主动结束"用的。
         self.ic.reset_session()
+        # 重置把活动清回停驻；编排侧记住的活动在这里重新断言。
+        if self._activity != "idle":
+            self.ic.apply_activity(self._activity)
         # ⚠️ VLM 缓存与 `_prev_atype` 都必须**随新会话清掉**：
         #   · 描述属于**上一个人/上一个场景**，新会话的首个 GREET 全量描述
         #     还没到之前，留着旧的比空着更糟（Agent 会照着一个不属于眼前

@@ -63,6 +63,10 @@ class OrchestratorSession:
         self.config = config
         #: 感知模式（full / face_voice / voice_only），由 session.start 或环境变量决定。
         self.perception_mode: str = "full"
+        #: 终端形态（large_screen / agv / desktop_screen），由会话声明或环境变量决定。
+        self.terminal_kind: str = "large_screen"
+        #: 当前活动（idle / navigating），由外部控制接口声明。
+        self.activity: str = "idle"
         self.clock = SampleClock(SR)
         self.closed = False
         self.error: Optional[str] = None

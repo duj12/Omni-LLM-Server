@@ -158,6 +158,10 @@ class SessionReady:
     face_pcm8: bool = False
     #: 本次会话生效的感知模式：full / face_voice / voice_only。
     perception_mode: str = "full"
+    #: 本次会话生效的终端形态：large_screen / agv / desktop_screen。
+    terminal_kind: str = "large_screen"
+    #: 当前活动：idle / navigating。导航由外部显式声明；未接入时恒为 idle。
+    activity: str = "idle"
     #: 客户端**是否应该**在 ``audio`` 消息里带 ``pcm8_base64``。
     #:
     #: = ``face_pcm8``（8768 门控要）**或** 本次会话开了录制且

@@ -135,6 +135,11 @@ class Settings:
     #: 终端声明永远失效（2026-11-20 验收时纯语音回放全部被判成 full）。
     perception_mode: str = field(default_factory=lambda: os.environ.get(
         "ORCH_PERCEPTION_MODE", ""))
+    #: 终端形态：large_screen / agv / desktop_screen。环境变量优先于客户端
+    #: 声明。**未设置时留空**，由 ``resolve_terminal_kind`` 采用客户端声明，
+    #: 再退到 large_screen —— 和感知模式同一套「不把缺省伪装成覆盖」的规则。
+    terminal_kind: str = field(default_factory=lambda: os.environ.get(
+        "ORCH_TERMINAL_KIND", ""))
 
     # TTS 参数
     tts_type: str = "mltts"
@@ -470,9 +475,88 @@ def perception_mode_from_hello(hello: Optional[dict]) -> Optional[str]:
     return None
 
 
+def _parse_terminal_kind(value: object):
+    """惰性解析终端形态：config 保持叶子模块，导入时不碰 IC 运行时。"""
+    from orchestrator._vendor import ensure_vendor_on_path
+    ensure_vendor_on_path()
+    from interaction.terminal import TerminalKind
+    return TerminalKind.try_parse(value)
+
+
+def normalize_terminal_kind(value: object) -> Optional[str]:
+    """把外部写法归一成三种终端形态之一；不认识返回 ``None``。"""
+    if value is None:
+        return None
+    parsed = _parse_terminal_kind(value)
+    return parsed.value if parsed is not None else None
+
+
+def terminal_kind_from_hello(hello: Optional[dict]) -> Optional[str]:
+    """从 session.start 里取终端声明的设备形态。
+
+    支持 ``hello["terminal_kind"]``，也支持 ``caps`` 里的
+    ``"terminal_kind:<value>"`` 字符串或 ``{"terminal_kind": ...}``。
+    """
+    if not hello:
+        return None
+    declared = normalize_terminal_kind(hello.get("terminal_kind"))
+    if declared:
+        return declared
+    for item in hello.get("caps") or []:
+        if isinstance(item, str) and item.startswith("terminal_kind:"):
+            declared = normalize_terminal_kind(item.split(":", 1)[1])
+            if declared:
+                return declared
+        elif isinstance(item, dict):
+            declared = normalize_terminal_kind(item.get("terminal_kind"))
+            if declared:
+                return declared
+    return None
+
+
+def resolve_terminal_kind(configured: object,
+                          hello: Optional[dict]) -> tuple[str, str]:
+    """返回 ``(terminal_kind, source)``；环境变量覆盖客户端声明。"""
+    env = normalize_terminal_kind(configured)
+    declared = terminal_kind_from_hello(hello)
+    if env and declared and env != declared:
+        return env, "env-overrides-caps"
+    if env:
+        return env, "env"
+    if declared:
+        return declared, "caps"
+    return "large_screen", "default"
+
+
+def _terminal_kind(terminal: object):
+    from orchestrator._vendor import ensure_vendor_on_path
+    ensure_vendor_on_path()
+    from interaction.terminal import TerminalKind
+    return TerminalKind.try_parse(terminal) or TerminalKind.LARGE_SCREEN
+
+
+def terminal_default_mode(terminal: object) -> str:
+    """终端形态给出的默认感知模式；不认识按大屏处理。"""
+    return _terminal_kind(terminal).default_perception_mode.value
+
+
+def terminal_allows_mode(terminal: object, mode: object) -> bool:
+    """本终端形态能不能声明这个感知模式（无摄像头不能声明人脸/视觉）。"""
+    from orchestrator._vendor import ensure_vendor_on_path
+    ensure_vendor_on_path()
+    from interaction.perception import PerceptionMode
+    parsed = PerceptionMode.try_parse(mode)
+    return parsed is not None and _terminal_kind(terminal).allows(parsed)
+
+
 def resolve_perception_mode(configured: object,
-                            hello: Optional[dict]) -> tuple[str, str]:
-    """返回 ``(mode, source)``；环境变量覆盖客户端声明。"""
+                            hello: Optional[dict],
+                            terminal: object = None) -> tuple[str, str]:
+    """返回 ``(mode, source)``；环境变量覆盖客户端声明。
+
+    都没声明时用终端形态的默认模式（大屏 full / AGV face_voice /
+    桌面小屏 voice_only）。
+    """
     env = normalize_perception_mode(configured)
     declared = perception_mode_from_hello(hello)
     if env and declared and env != declared:
@@ -481,4 +565,4 @@ def resolve_perception_mode(configured: object,
         return env, "env"
     if declared:
         return declared, "caps"
-    return "full", "default"
+    return terminal_default_mode(terminal), "default"
