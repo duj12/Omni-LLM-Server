@@ -4,12 +4,15 @@
 """
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
+
+logger = logging.getLogger(__name__)
 
 # 这里**不导入** InteractionCore：配置是叶子模块，导入它不应连带拉起整个
 # IC 运行时（policy / runtime / numpy…）。模式定义在
@@ -475,20 +478,28 @@ def perception_mode_from_hello(hello: Optional[dict]) -> Optional[str]:
     return None
 
 
-def _parse_terminal_kind(value: object):
-    """惰性解析终端形态：config 保持叶子模块，导入时不碰 IC 运行时。"""
+def _ensure_ic_on_path() -> None:
+    """按需把 vendored IC 放进导入路径；config 导入时不碰 IC 运行时。"""
     from orchestrator._vendor import ensure_vendor_on_path
     ensure_vendor_on_path()
+
+
+def _parse_terminal_kind(value: object):
+    """惰性解析终端形态：config 保持叶子模块，导入时不碰 IC 运行时。"""
+    _ensure_ic_on_path()
     from interaction.terminal import TerminalKind
     return TerminalKind.try_parse(value)
 
 
 def normalize_terminal_kind(value: object) -> Optional[str]:
     """把外部写法归一成三种终端形态之一；不认识返回 ``None``。"""
-    if value is None:
+    if value is None or (isinstance(value, str) and not value.strip()):
         return None
     parsed = _parse_terminal_kind(value)
-    return parsed.value if parsed is not None else None
+    if parsed is None:
+        logger.warning("未知终端形态 %r，按未声明处理", value)
+        return None
+    return parsed.value
 
 
 def terminal_kind_from_hello(hello: Optional[dict]) -> Optional[str]:
@@ -529,8 +540,7 @@ def resolve_terminal_kind(configured: object,
 
 
 def _terminal_kind(terminal: object):
-    from orchestrator._vendor import ensure_vendor_on_path
-    ensure_vendor_on_path()
+    _ensure_ic_on_path()
     from interaction.terminal import TerminalKind
     return TerminalKind.try_parse(terminal) or TerminalKind.LARGE_SCREEN
 
@@ -542,8 +552,7 @@ def terminal_default_mode(terminal: object) -> str:
 
 def terminal_allows_mode(terminal: object, mode: object) -> bool:
     """本终端形态能不能声明这个感知模式（无摄像头不能声明人脸/视觉）。"""
-    from orchestrator._vendor import ensure_vendor_on_path
-    ensure_vendor_on_path()
+    _ensure_ic_on_path()
     from interaction.perception import PerceptionMode
     parsed = PerceptionMode.try_parse(mode)
     return parsed is not None and _terminal_kind(terminal).allows(parsed)

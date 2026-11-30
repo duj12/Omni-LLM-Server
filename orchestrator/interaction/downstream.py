@@ -275,25 +275,31 @@ class InteractionDownstream:
     # ------------------------------------------------------------------ #
 
     def describe(self) -> Dict[str, Any]:
+        terminal_kind = getattr(self.ic, "terminal_kind", "large_screen")
+        # AGV 本期没有 VLM：配置即使打开了 Omni，也不能对外声明这项能力。
+        omni_supported = str(terminal_kind) != "agv"
+        capabilities = [
+            "asr.final", "asr.partial", "asr.turnsense",
+            "face.state", "face.identity", "face.lip", "face.wake",
+            "playback", "tick",
+            # 只有真开了才声明 —— 这行是"本路会话会不会产 Describe"
+            # 的唯一可观测点（105 靠它判影子实例起对了没）
+        ]
+        if omni_supported and self._desc_enabled:
+            capabilities.append("omni.describe")
+        if omni_supported and self._state_enabled:
+            capabilities.append("omni.state")
         return {
             "name": "InteractionDownstream",
             "ic": self.ic.target,
             "agent": self.agent.target,
-            "capabilities": [
-                "asr.final", "asr.partial", "asr.turnsense",
-                "face.state", "face.identity", "face.lip", "face.wake",
-                "playback", "tick",
-                # 只有真开了才声明 —— 这行是"本路会话会不会产 Describe"
-                # 的唯一可观测点（105 靠它判影子实例起对了没）
-                *(["omni.describe"] if self._desc_enabled else []),
-                *(["omni.state"] if self._state_enabled else []),
-            ],
+            "capabilities": capabilities,
             #: 描述模式 / Agent 载荷形态的生效值。**同一份代码 105/106 共用**，
             #: 日志里没有这一行就没法判"我这台到底开没开"（106 的默认值即
             #: 关 —— 见 config 的说明）。
-            "omni_describe": self._desc_enabled,
-            "omni_state": self._state_enabled,
-            "terminal_kind": getattr(self.ic, "terminal_kind", "large_screen"),
+            "omni_describe": self._desc_enabled and omni_supported,
+            "omni_state": self._state_enabled and omni_supported,
+            "terminal_kind": terminal_kind,
         }
 
     def apply_ask(self, text, request_id) -> str:

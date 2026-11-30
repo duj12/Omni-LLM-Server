@@ -30,22 +30,29 @@ def greet_supported(perception_mode: str) -> bool:
     return perception_mode in GREET_MODES
 
 
-#: 导航活动只属于 AGV；大屏与桌面小屏没有这个活动。
-ACTIVITY_TERMINALS = ("agv",)
+#: 终端形态 → 控制接口能力。三个能力目前都只属于 AGV，但分别声明，
+#: 避免其中一项将来扩到别的终端时被迫跟着全部打开。
+_TERMINAL_CAPABILITIES = {
+    "agv": frozenset({"activity", "external_end", "touch_ask"}),
+}
+
+
+def _terminal_supports(terminal_kind: str, capability: str) -> bool:
+    return capability in _TERMINAL_CAPABILITIES.get(terminal_kind, ())
 
 
 def activity_supported(terminal_kind: str) -> bool:
-    return terminal_kind in ACTIVITY_TERMINALS
+    return _terminal_supports(terminal_kind, "activity")
 
 
 def end_supported(terminal_kind: str) -> bool:
     """外部结束只属于 AGV；大屏仍由用户话轮或宿主生命周期结束。"""
-    return activity_supported(terminal_kind)
+    return _terminal_supports(terminal_kind, "external_end")
 
 
 def ask_supported(terminal_kind: str) -> bool:
     """屏幕点击提问只属于 AGV。"""
-    return activity_supported(terminal_kind)
+    return _terminal_supports(terminal_kind, "touch_ask")
 
 
 _CONF_FIELDS: dict[str, tuple[str, ...]] = {

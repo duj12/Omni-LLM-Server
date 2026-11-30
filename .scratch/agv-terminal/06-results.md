@@ -126,3 +126,19 @@ AGV Demo2 的 11 / 12 行与 Demo1 不是同一句话，原观测沿用了大屏
 
 S1 测试相应改为「长时间 tick 仍保持导航，显式 `idle` 才恢复停驻」。这也消除了
 「会话开始时把已过期的 `navigating` 重新写回」的隐患。
+
+## 评审小项修复（2026-11-30）
+
+- 快照顶层新增 `rules`：按生效模式列出规则名，导航降级后可直接验收。
+- `InteractionState.rules` 改为声明的 dataclass 字段，`rule_enabled` 不再用
+  `getattr` 读隐藏属性。
+- `AGV_RULE_MODES` 继承 `RULE_MODES` 后只覆盖差异，新增规则不会漏到 AGV。
+- `describe()` 对 AGV 隐藏 `omni.*` 能力与生效标记，配置误开也不会对外声明。
+- 非法 `terminal_kind` 回落时打 warning。
+- 控制接口能力改为按终端声明的能力表，`end_supported` / `ask_supported`
+  不再只是 `activity_supported` 的别名。
+- `config.py` 的按需导入 IC 收敛成一个 helper。
+
+未改：`Activity` 的 API 字面量与中文术语的张力、三个控制接口的重复分支、
+多处以裸字符串传 `terminal_kind` / `activity`、活动状态三处并存、S2 路由级
+覆盖。这些改动面更大，留待 07 之后按需处理。

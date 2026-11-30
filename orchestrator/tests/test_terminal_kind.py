@@ -1,4 +1,5 @@
 import json
+import logging
 
 from orchestrator.config import (
     normalize_terminal_kind,
@@ -81,6 +82,14 @@ def test_client_builds_the_terminal_engine():
     assert isinstance(client.engine, AgvEngine)
 
 
+def test_invalid_terminal_kind_falls_back_with_a_warning(caplog):
+    with caplog.at_level(logging.WARNING, logger="orchestrator.config"):
+        resolved = resolve_terminal_kind("junk", {})
+
+    assert resolved == ("large_screen", "default")
+    assert "junk" in caplog.text
+
+
 def test_agv_describe_declares_no_omni_capabilities():
     from orchestrator.interaction.downstream import InteractionDownstream
 
@@ -91,3 +100,16 @@ def test_agv_describe_declares_no_omni_capabilities():
 
     assert described["terminal_kind"] == "agv"
     assert not any(cap.startswith("omni.") for cap in described["capabilities"])
+
+
+def test_agv_describe_hides_omni_even_when_configured_on():
+    from orchestrator.interaction.downstream import InteractionDownstream
+
+    ds = InteractionDownstream(
+        "inprocess", "127.0.0.1:1", terminal_kind="agv",
+        perception_mode="face_voice", omni_describe=True, omni_state=True)
+    described = ds.describe()
+
+    assert not any(cap.startswith("omni.") for cap in described["capabilities"])
+    assert described["omni_describe"] is False
+    assert described["omni_state"] is False
