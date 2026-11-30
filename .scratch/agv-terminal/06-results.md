@@ -116,3 +116,13 @@ AGV Demo2 的 11 / 12 行与 Demo1 不是同一句话，原观测沿用了大屏
 
 外部欢迎与导航活动都是真实 AGV 运行时事件，简易编排不模拟；本仓库只证明 IC
 侧实现正确。真实端到端验收使用 **E2EMPServer + 真实 AGV 小车**。
+
+## 活动 TTL 移除（2026-11-30）
+
+导航的开始 / 结束由 E2EMPServer 维护，IC 不按时间回落。删除
+`Thresholds.activity_ttl_ms`、`InteractionState.activity_ttl_ms`、
+`advance_activity` 与 `apply_activity(..., ttl_ms=...)`；`/v1/ic/activity`
+不再接受 `ttl_ms`。活动只由外部再次声明、会话结束或重置改变。
+
+S1 测试相应改为「长时间 tick 仍保持导航，显式 `idle` 才恢复停驻」。这也消除了
+「会话开始时把已过期的 `navigating` 重新写回」的隐患。

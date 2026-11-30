@@ -304,9 +304,9 @@ class InteractionDownstream:
         """外部服务请求结束：转给 IC，由 IC 组织结束语并收尾。"""
         return self.ic.request_external_end()
 
-    def apply_activity(self, activity, *, ttl_ms: Optional[int] = None):
+    def apply_activity(self, activity):
         """外部声明当前活动并转给 IC；编排侧记住它以便会话重置后重放。"""
-        value = self.ic.apply_activity(activity, ttl_ms=ttl_ms)
+        value = self.ic.apply_activity(activity)
         if value is not None:
             self._activity = value
         return value

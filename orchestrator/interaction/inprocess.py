@@ -295,7 +295,7 @@ class InProcessICClient:
             return "ignored"
         return str(fn())
 
-    def apply_activity(self, activity, *, ttl_ms: Optional[int] = None):
+    def apply_activity(self, activity):
         """外部声明当前活动；IC 不可用或版本过旧返回 ``None``。
 
         未知活动的 ``ValueError`` 不吞掉：路由层要把它翻成 400。
@@ -306,7 +306,7 @@ class InProcessICClient:
         fn = getattr(engine, "apply_activity", None)
         if fn is None:
             return None
-        return fn(activity, ttl_ms=ttl_ms)
+        return fn(activity)
 
     async def tick(self, dt_ms: int = 0):
         if not self.available:

@@ -1372,8 +1372,8 @@ def create_app(cfg: Settings):
     async def ic_activity(request: Request):
         """**外部服务声明 AGV 当前活动**（停驻 / 导航）。
 
-        导航期 IC 把生效规则集降级为纯语音；导航信号带 TTL，外部要续期，
-        否则自动回到停驻。只有 AGV 终端支持这个活动。
+        导航期 IC 把生效规则集降级为纯语音；活动只由外部再次声明、会话结束
+        或重置改变，不随时间自动回落。只有 AGV 终端支持这个活动。
         """
         body = {}
         try:
@@ -1403,8 +1403,7 @@ def create_app(cfg: Settings):
                          "error": "本会话没有 IC（降级为直通模式）",
                          "session_id": sess.session_id})
         try:
-            value = ic.apply_activity(
-                body.get("activity"), ttl_ms=body.get("ttl_ms"))
+            value = ic.apply_activity(body.get("activity"))
         except ValueError as exc:
             return JSONResponse(
                 status_code=400,

@@ -11,8 +11,8 @@ class FakeEngine:
         self.value = value
         self.calls: list[tuple] = []
 
-    def apply_activity(self, activity, *, ttl_ms=None):
-        self.calls.append((activity, ttl_ms))
+    def apply_activity(self, activity):
+        self.calls.append((activity,))
         return self.value
 
 
@@ -33,10 +33,10 @@ def test_only_agv_supports_navigation_activity():
 def test_client_forwards_activity_to_ic():
     engine = FakeEngine()
 
-    value = _client(engine).apply_activity("navigating", ttl_ms=5000)
+    value = _client(engine).apply_activity("navigating")
 
     assert value == "navigating"
-    assert engine.calls == [("navigating", 5000)]
+    assert engine.calls == [("navigating",)]
 
 
 def test_unavailable_or_old_ic_is_not_accepted():
