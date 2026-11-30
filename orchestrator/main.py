@@ -1457,6 +1457,56 @@ def create_app(cfg: Settings):
         return {"ok": status != "ignored", "status": status,
                 "session_id": sess.session_id}
 
+    @app.post("/v1/ic/ask")
+    async def ic_ask(request: Request):
+        """**屏幕点选的问题**：`text` + `request_id`。
+
+        不走 ASR、不看人脸/口型；正在播报时先让路再回答。同一
+        ``request_id`` 只回答一次，重复点击返回 ``ignored``。
+        """
+        body = {}
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            pass
+        sess = _find_session(request)
+        if sess is None:
+            return JSONResponse(
+                status_code=404,
+                content={"ok": False, "status": "ignored",
+                         "error": "找不到活跃会话"
+                         "（请在 X-Session-Id 头或 ?session_id= 里指明）"})
+        from orchestrator.interaction.inprocess import ask_supported
+
+        if not ask_supported(sess.terminal_kind):
+            return JSONResponse(
+                status_code=409,
+                content={"ok": False, "status": "ignored",
+                         "reason": "terminal_unsupported",
+                         "terminal_kind": sess.terminal_kind,
+                         "error": f"终端 {sess.terminal_kind} 不支持点击提问",
+                         "session_id": sess.session_id})
+        ic = getattr(getattr(sess, "interaction", None), "ic", None)
+        if ic is None:
+            return JSONResponse(
+                status_code=503,
+                content={"ok": False, "status": "ignored",
+                         "reason": "ic_unavailable",
+                         "error": "本会话没有 IC（降级为直通模式）",
+                         "session_id": sess.session_id})
+        try:
+            status = ic.apply_ask(body.get("text"), body.get("request_id"))
+        except ValueError as exc:
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "status": "ignored",
+                         "reason": "bad_ask", "error": str(exc),
+                         "session_id": sess.session_id})
+        logger.info("[%s] 点击提问：%s（request_id=%s）",
+                    sess.session_id, status, body.get("request_id"))
+        return {"ok": status != "ignored", "status": status,
+                "session_id": sess.session_id}
+
     # ---- 软打断：暂停 / 续播 ------------------------------------------- #
     #
     # 与 `/v1/stop` 的硬中断配对使用。IC 判「用户可能只是插了一嘴」时：

@@ -43,6 +43,11 @@ def end_supported(terminal_kind: str) -> bool:
     return activity_supported(terminal_kind)
 
 
+def ask_supported(terminal_kind: str) -> bool:
+    """屏幕点击提问只属于 AGV。"""
+    return activity_supported(terminal_kind)
+
+
 _CONF_FIELDS: dict[str, tuple[str, ...]] = {
     "apply_face": ("face_present_confidence",),
     "apply_lip": ("lip_speaking_confidence",),
@@ -266,6 +271,19 @@ class InProcessICClient:
             logger.warning("[%s] 请求欢迎失败: %s: %s",
                            self.owner_key, type(exc).__name__, exc)
             return "ignored"
+
+    def apply_ask(self, text, request_id) -> str:
+        """受理一次屏幕点击提问；IC 不可用或版本过旧返回 ``ignored``。
+
+        参数不合法时 IC 抛 ``ValueError``，路由层翻成 400。
+        """
+        engine = self._engine
+        if not self.available or engine is None:
+            return "ignored"
+        fn = getattr(engine, "apply_ask", None)
+        if fn is None:
+            return "ignored"
+        return str(fn(text, request_id))
 
     def request_external_end(self) -> str:
         """外部服务请求结束。IC 不可用或版本过旧返回 ``ignored``。"""

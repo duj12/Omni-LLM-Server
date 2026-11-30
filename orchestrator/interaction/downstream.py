@@ -296,6 +296,10 @@ class InteractionDownstream:
             "terminal_kind": getattr(self.ic, "terminal_kind", "large_screen"),
         }
 
+    def apply_ask(self, text, request_id) -> str:
+        """屏幕点击提问：转给 IC，由 IC 决定让路与回答。"""
+        return self.ic.apply_ask(text, request_id)
+
     def request_external_end(self) -> str:
         """外部服务请求结束：转给 IC，由 IC 组织结束语并收尾。"""
         return self.ic.request_external_end()
