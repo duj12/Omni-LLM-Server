@@ -520,3 +520,21 @@ pending turn content-verdict timeout after 1526ms; no answer
 
 其余全部通过；review 修正（`turn_index` 命名、去掉 per-VAD 回退、修空正文帧换轮）
 没有引入回归。
+
+## 2026-12-01 22:07 方案 B 重构后全量（37 条）
+
+**结论：33 PASS / 4 FAIL。** 宿主只透传原始 ASR `index`（`asr_index`），
+话轮身份由 IC 自己推导；AGV 可跑集仍为 37 条（4 条 ASR `turn_complete`
+暂缓）。
+
+失败：
+
+- `agv-01-2`（SOP01 请求重说）：素材前提/ASR 对碎片给 HIGH。
+- `agv-12-1`（SOP12 语义情绪）：StartLux `expects_reply=yes` 置信度 0.15 < 0.55。
+- `agv-D15-1`（SOP D15 通用欢迎）：画外音 + 3.1s 唇动误报，素材是「已在对话中」。
+- `agv-ADD01-3`（SOP ADD01）：本轮 ASR 把主体请求与画外音并成一段、未到
+  HIGH；单条 retry **PASS**，属 ASR 波动，不是 IC 归属逻辑。
+
+其余 33 条通过；`agv-11-1`、`agv-A06-1`、`agv-A06-2`、`agv-03-3`、
+`agv-A07-1/5`、`agv-A26-2`、`agv-12-4` 等关键用例均绿。IC 全量 **440
+passed**，编排/打分 **67 passed, 3 skipped**。

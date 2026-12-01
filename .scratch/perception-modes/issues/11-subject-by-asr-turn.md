@@ -26,31 +26,32 @@ AGV 全量复跑里 9 条属于这一类：
 不能直接当身份；需要本轮**起点**段号（`turn_index`）作为话轮身份，但编排层
 和 IC 都没有把它传下来。
 
-## Fix
+## Fix（方案 B，2026-12-01 最终版）
 
-- ASR 每条消息的 `index`（online/offline 都有）经 `AsrState` 归一成本轮
-  起点 `turn_index`，再经 `AsrFinal` 传到 IC 的 `apply_asr(turn_index=...)`。
-- `mouth_backed_turn` 在落「这句话是主体说的」时记录当前 `turn_index`。
-- `speech_is_subject` 在两边都有身份时**只认话轮身份相同**；没有身份（旧 IC /
-  旧测试）时退回现有文本规则。
-- 换话轮表示另一句，旧归属不能继承；静音窗口、迟到唇动、09 的防误归属
-  约束保持不变。
-
-不新增任何 ASR 短语/同义词表；身份来自 ASR 协议字段，不是文本含义。
+- 宿主只透传 ASR 服务端消息顶层的原始 `index`（per-VAD 段号）：
+  `apply_asr(asr_index=...)`，`AsrStateUpdate` 和 `AsrFinal` 都带。
+- IC 自己推导 `Speech.turn_index`：
+  - 上一条消息 `turn_complete=HIGH` 后的第一条正文取该条 `asr_index`；
+  - 新轮开口前的空正文帧先把身份清 0；
+  - 定稿前的空转写收尾帧（旧句未答完）暂存身份，同一句回来时保持，
+    换成另一句才换轮；
+  - 同一话轮内后续 VAD 段的 `index` 变化忽略；
+  - `0`/省略 = 本条没有 index，不更新身份；从未有身份则走文本兜底。
+- 新话轮开始时主动清空实时主体标记；`pending_turn` 的冻结证据不受影响。
+- 标记读写集中到 `InteractionState` 的 `set_mouth_back` /
+  `clear_mouth_back` / `same_turn_backed`；`policy.py` 不再持有私有助手。
+- 不新增任何 ASR 短语/同义词表；身份来自协议字段与状态转移。
 
 ## Acceptance
 
-- 新增 IC 测试：同一 `turn_index` 内定稿改写（句首加词/同音修订）仍判主体
-  并 ANSWER。
-- 新增 IC 测试：不同 `turn_index` 的相似新句不继承归属。
-- 09 的 `test_mouth_anchor_does_not_transfer_to_a_closed_mouth_sentence`、
-  `test_offscreen_after_silence_does_not_inherit_mouth` 等保持绿。
-- 编排侧测试：`AsrState`/`AsrFinal` 的 `turn_index` 透传，旧 IC 不带该关键字时
-  不发。
-- 回放：`agv-11-1`、`agv-12-1`、`agv-12-4`、`agv-16-1` 英文问、
-  `agv-A06-2`、`agv-A26-2`、`agv-A07-1` 第二问、`agv-A07-5`、
-  `agv-ADD01-3` 的目标句能进入内容探针。
-
+- IC 测试：同一 `turn_index` 内定稿改写（句首加词/同音修订）仍判主体并
+  ANSWER。
+- IC 测试：不同话轮（含空正文帧换轮）的相似新句不继承归属。
+- IC 测试：新话轮清空实时标记，pending 话轮仍能靠冻结证据 ANSWER。
+- 编排侧测试：`AsrState` / `AsrFinal` 只透传原始 `asr_index`；旧 IC
+  不带该关键字时不发。
+- 09 的迟到唇动、闭嘴上新句等约束保持绿。
+- 回放：9 条目标句能进入内容探针；完整 AGV suite 不回归。
 ## Out of scope
 
 - ASR `turn_complete` 不达 HIGH：`agv-11-5`、`agv-ADD01-1`、`agv-ADD01-4`、
@@ -60,30 +61,30 @@ AGV 全量复跑里 9 条属于这一类：
 - 素材前提/SOP 话术：`agv-01-2`、`agv-D15-1`、`agv-A07-1` 第一问、
   `agv-ADD01-3` 的 SOP 文案（已单独更正）。
 
-## Result
+## Result（方案 B，最终）
 
-- ASR 每条消息的 `index` 进 `AsrState`；`AsrStateTracker` 另存本轮**起点**
-  身份 `turn_index`（同一话轮被拆成多个 VAD 段时不变，`完=HIGH` 后的下一句
-  才换），经 `AsrStateUpdate` / `AsrFinal` 传到 IC 的
-  `apply_asr(turn_index=...)`。编排侧用 `ic.supports()` 探测，旧 IC 不发。
-- IC 的 `mouth_backed_turn` 记录落归属时的 `turn_index`；
-  `speech_is_subject` 在两边都有身份时只认身份相同，没有身份才退回文本规则。
-  `advance_mouth_back` 在同一身份下不再因定稿改写或 1.5s 静音清掉归属；
-  换身份才清。09 的迟到唇动、闭嘴上新句等约束保持不变。
-- 测试：IC 新增 2 条（同一身份定稿改写仍 ANSWER；不同身份相似新句不继承），
-  IC 全量 **439 passed**；`test_asr_state` 新增原始段号/话轮身份透传与两拍
-  清零；`test_ic_state_passthrough` 覆盖 `turn_index` 转发；编排相关
-  **35 passed, 3 skipped**。
-- 回放 9 条：`agv-11-1`、`agv-12-4`、`agv-16-1`、`agv-A06-2`、`agv-A26-2`、
-  `agv-A07-1`、`agv-A07-5`、`agv-ADD01-3` **PASS**；`agv-12-1` 仍 FAIL，
-  但原因已不是文本归属：StartLux 对「看，今天访客很多，感觉有点焦虑。」
-  返回 `expects_reply=yes` 但置信度 **0.15**，低于 `CONTENT_COMMIT_CONFIDENCE
-  = 0.55`，IC 按设计不猜，pending 1.5s 超时。这是决策探针置信度问题。
-- 修复后完整 41 条：**34 PASS / 7 FAIL**，文本归属类失败清零。剩余失败为
-  ASR `turn_complete`（11-5 / ADD01-1 / ADD01-4，16-1 英文问本轮也停在 LOW）、
-  StartLux 置信度（12-1）、素材前提（01-2 / D15-1）。`agv-03-3` 也转绿。
+- 宿主只透传 ASR 服务端消息顶层的原始 `index`：
+  `AsrState.asr_index` / `AsrFinal.asr_index` → `apply_asr(asr_index=...)`；
+  编排侧不再推导 `turn_index`。
+- IC 在 `_advance_turn_identity` 里推导 `Speech.turn_index`：上一条
+  `turn_complete=HIGH` 后的首句取 index、空正文帧清 0、同轮忽略后续 index、
+  0/省略不更新。
+- 新话轮主动清空实时主体标记；`mouth_new_turn_key` 让同一文本的新句在嘴动时
+  重新落标记，同时不追认旧句的迟到唇动；`pending_turn` 的冻结证据不受影响。
+- 定稿前的空转写收尾帧暂存身份（`turn_identity_hold`），同一句回来时保持；
+  空帧不擦掉「刚答过哪句」，已答后出现不同正文则开新话轮。
+- 标记读写集中到 `InteractionState.set_mouth_back` /
+  `clear_mouth_back` / `same_turn_backed`；`policy.py` 只调用。
+- 测试：IC **440 passed**；编排/打分 **67 passed, 3 skipped**；
+  `test_asr_state` 覆盖原始 index 透传与两拍清零。
+- 回放：复跑完整 37 条（4 条 ASR block）：**33 PASS / 4 FAIL**。失败为
+  `agv-01-2`（素材/ASR）、`agv-12-1`（StartLux 0.15）、`agv-D15-1`
+  （画外音+唇动误报）、`agv-ADD01-3`（ASR 合并/未达 HIGH；单条 retry **PASS**，
+  属 ASR 波动）。ASR 归属类失败为零。
+- E2EMPServer：最终以 submodule 引入；迁移时只透传原始 ASR `index`，
+  不把它的 `turn_id` 当 `asr_index`。本次不改它的 fork。
 
-## Code-review follow-up (2026-12-01 18:30)
+## Code-review follow-up (2026-12-01 18:30)（中间版本，最终改为方案 B）
 
 - IC 字段/API 统一改名为 `turn_index`（`Speech.turn_index`、
   `apply_asr(turn_index=...)`、`mouth_backed_turn`），与 GLOSSARY 的

@@ -96,20 +96,19 @@ _ASR_EMOTION_TTL_S = 8.0
 _STATE_FALLBACK_S = 2.5
 
 
-def _ic_turn_kwargs(ic: Any, turn_index: Any) -> Dict[str, Any]:
-    """IC 的 `apply_asr(turn_index=...)`，旧版本/无身份时不发。
+def _ic_asr_index_kwargs(ic: Any, asr_index: Any) -> Dict[str, Any]:
+    """IC 的 `apply_asr(asr_index=...)`，旧版本/无 index 时不发。
 
-    只发**本轮起点段号**；0 表示上游还没有正文或已清空，省掉让 IC 保留
-    现有归属。绝不回退到 per-VAD 的 ``segment_index`` —— 它在一句话中间
-    会变，不能当身份。
+    只透传 ASR 原始 per-VAD ``index``；IC 自己推导话轮身份。0 = 上游没给，
+    省掉让 IC 保持现有状态。
     """
     try:
-        value = int(turn_index or 0)
+        value = int(asr_index or 0)
     except (TypeError, ValueError):
         value = 0
-    if value <= 0 or not ic.supports("apply_asr", "turn_index"):
+    if value <= 0 or not ic.supports("apply_asr", "asr_index"):
         return {}
-    return {"turn_index": value}
+    return {"asr_index": value}
 
 def _asr_perception_kwargs(st: Dict[str, Any]) -> Dict[str, Any]:
     """把 `AsrState.to_dict()` 的感知字段拆成 IC `apply_asr` 的 kwargs。
@@ -668,7 +667,9 @@ class InteractionDownstream:
                 turn_complete_confidence=_conf(st.get("turn_complete_confidence")),
             )
             asr_kwargs.update(self._asr_perception_kwargs(st))
-            asr_kwargs.update(_ic_turn_kwargs(self.ic, st.get("turn_index")))
+            asr_kwargs.update(
+                _ic_asr_index_kwargs(self.ic, st.get("asr_index"))
+            )
             self.ic.apply("apply_asr", **asr_kwargs)
             self._note_asr_emotion(st)
 
@@ -707,8 +708,8 @@ class InteractionDownstream:
                 # 有文本 = 真正的识别结果：转写与档位一起写
                 kwargs["transcript"] = text
                 kwargs["asr_confidence"] = _conf(st.get("asr_confidence"))
-                # 定稿的 VAD 段号可能已经跳到下一段；只发本轮起点身份。
-                kwargs.update(_ic_turn_kwargs(self.ic, ev.turn_index))
+                # 只透传原始 VAD index；话轮身份由 IC 推导。
+                kwargs.update(_ic_asr_index_kwargs(self.ic, ev.asr_index))
             else:
                 # 空文本 = 收尾帧：**整条都不写**，让 IC 保留上一次的结果。
                 # 连档位也不能写 —— 空帧的 asr_confidence 是 NONE，写进去会把

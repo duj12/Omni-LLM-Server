@@ -33,3 +33,4 @@
 - 2026-12-01 18:00：按用户要求，`agv-11-5`、`agv-ADD01-1`、`agv-ADD01-4`、`agv-16-1` 暂 `blocked`（ASR `turn_complete` 未达 HIGH，等 ASR 侧修复），不参与回放；AGV 可跑集 41 → 37，`test_score.py` 断言同步。按 17:42 全量折算，37 条中 34 绿，剩余 `agv-12-1`（StartLux 置信度）、`agv-01-2`（素材前提）、`agv-D15-1`（画外音+唇动误报）。ASR 修复后恢复这 4 条并重跑。
 - 2026-12-01 18:30：按 code-review 修了命名（`turn_index`）、per-VAD 回退和 `turn_index` 空正文帧换轮漏洞；补 `AsrFinal` 透传/空帧/不同话轮测试。IC 439 passed，编排/打分 67 passed, 3 skipped。复跑 9 条（16-1 已 block）：8 PASS，`agv-12-1` 仍只差 StartLux 0.15 置信度。
 - 2026-12-01 19:00：review 修正后完整 37 条（4 条 ASR block）：**34 PASS / 3 FAIL**，失败为 `agv-01-2`（素材/ASR）、`agv-12-1`（StartLux 置信度 0.15）、`agv-D15-1`（画外音+唇动误报）；无回归。
+- 2026-12-01 22:07：方案 B 重构后跑完整 37 条（4 条 ASR block）：**33 PASS / 4 FAIL**。失败为 `agv-01-2`（素材/ASR）、`agv-12-1`（StartLux 0.15）、`agv-D15-1`（画外音+唇动误报）、`agv-ADD01-3`（ASR 合并/未达 HIGH，单条 retry PASS）。宿主只透传原始 `asr_index`，IC 推导话轮身份；IC 440 passed，编排/打分 67 passed, 3 skipped。ASR 归属类失败为零。

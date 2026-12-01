@@ -1845,7 +1845,7 @@ class OrchestratorSession:
                 tokens=fin["tokens"],
                 token_times_ms=fin["token_times"],
                 is_final=fin["is_final"],
-                turn_index=self.asr.state.turn_index,
+                asr_index=fin["index"],
                 state=st,
             ))
             # 兜底：万一这段**一个部分结果都没有**（低置信度被服务端整段

@@ -18,7 +18,7 @@ def check(cond: bool, msg: str) -> None:
 
 #: P05 的 `apply_asr` 认的全部参数（含基础三件套）
 _ASR_P05 = {
-    "transcript", "asr_confidence", "turn_complete_confidence", "turn_index",
+    "transcript", "asr_confidence", "turn_complete_confidence", "asr_index",
     "language", "language_prob", "language_switch",
     "emotion", "emotion_prob", "speech_event", "snr_db",
     "noise_burst_detected", "noise_burst_type",
@@ -92,7 +92,7 @@ _ASR_STATE = {
     "transcript": "你好呀",
     "asr_confidence": "HIGH",
     "turn_complete_confidence": "HIGH",
-    "turn_index": 4,
+    "asr_index": 4,
     "language": "zh",
     "language_prob": 0.98,
     "language_switch": False,
@@ -129,8 +129,8 @@ def test_asr_perception_forwarded() -> None:
     kw = d.ic.last("apply_asr")
 
     check(kw.get("transcript") == "你好呀", "基础三件套照旧（transcript）")
-    check(kw.get("turn_index") == 4,
-          f"ASR 话轮身份透传（期望 4，实际 {kw.get('turn_index')!r}）")
+    check(kw.get("asr_index") == 4,
+          f"ASR 原始 index 透传（期望 4，实际 {kw.get('asr_index')!r}）")
     for k, v in (("language", "zh"), ("language_prob", 0.98),
                  ("language_switch", False), ("emotion", "happy"),
                  ("emotion_prob", 0.71), ("speech_event", "speech"),
@@ -149,25 +149,25 @@ def test_asr_perception_forwarded() -> None:
           "嵌套字典本身**不能**塞进 kwargs（proto 里没有这两个字段）")
 
 
-def test_asr_final_turn_forwarded() -> None:
-    print("\n== AsrFinal：turn_index 透传（不仅 AsrStateUpdate） ==")
+def test_asr_final_index_forwarded() -> None:
+    print("\n== AsrFinal：asr_index 透传（不仅 AsrStateUpdate） ==")
     from orchestrator.downstream.interface import AsrFinal
 
     d = _mk({"apply_asr": _ASR_P05})
     d._feed(AsrFinal(
-        t0=0, t1=16000, text="你好", state=dict(_ASR_STATE), turn_index=9,
+        t0=0, t1=16000, text="你好", state=dict(_ASR_STATE), asr_index=9,
     ))
     kw = d.ic.last("apply_asr")
     check(kw.get("transcript") == "你好", "AsrFinal 的转写照写")
-    check(kw.get("turn_index") == 9,
-          f"AsrFinal 的 turn_index 透传（期望 9，实际 {kw.get('turn_index')!r}）")
+    check(kw.get("asr_index") == 9,
+          f"AsrFinal 的 asr_index 透传（期望 9，实际 {kw.get('asr_index')!r}）")
 
     old = _mk({"apply_asr": _ASR_OLD})
     old._feed(AsrFinal(
-        t0=0, t1=16000, text="你好", state=dict(_ASR_STATE), turn_index=9,
+        t0=0, t1=16000, text="你好", state=dict(_ASR_STATE), asr_index=9,
     ))
     old_kw = old.ic.last("apply_asr")
-    check("turn_index" not in old_kw, "旧 IC 的 AsrFinal 不发 turn_index")
+    check("asr_index" not in old_kw, "旧 IC 的 AsrFinal 不发 asr_index")
 
 
 def test_asr_perception_none_skipped() -> None:

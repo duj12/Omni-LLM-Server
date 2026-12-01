@@ -17,7 +17,7 @@ Speech that should not trigger ANSWER or a hard barge for the current interactiv
 _Avoid_: 画面外人声, 旁人打断, 杂音 (as separate policy kinds)
 
 **主体语音**:
-Speech attributed to the current interactive face. The evidence is open mouth now, or a mouth-backed **话轮身份** (ASR turn-start index); transcript text-prefix matching is only the fallback when no turn identity is available. In 纯语音 there is no face, so speech counts as the subject by default and `expects_reply` decides whether to answer.
+Speech attributed to the current interactive face. The evidence is open mouth now, or a mouth-backed **话轮身份** (a turn identity IC derives from the raw ASR index); transcript text-prefix matching is only the fallback when no turn identity is available. In 纯语音 there is no face, so speech counts as the subject by default and `expects_reply` decides whether to answer.
 _Avoid_: 在场的人说的都算, 有 ASR 就有主体
 
 **Clip**:
@@ -49,8 +49,12 @@ ASR 判定的一句话单元。一个话轮的完成度只有 HIGH（大概率�
 _Avoid_: 句子, 语音片段, utterance
 
 **话轮身份**:
-The ASR turn-start segment index (`turn_index`). It stays the same while one utterance is split into several VAD segments, and changes only when the next turn starts. IC uses it to decide whether an online partial and a later offline final are the same sentence; the per-VAD `index` may advance mid-turn and must not be used as the identity.
-_Avoid_: 语音段号（会在一句话中间变）, 文本前缀, ASR index（单独使用）
+The turn identity (`Speech.turn_index`) that IC derives from the raw ASR per-VAD `index` (`asr_index`) and `turn_complete` transitions. It stays the same while one utterance is split into several VAD segments, and changes only when the next turn starts. IC uses it to decide whether an online partial and a later offline final are the same sentence. The raw `index` itself may advance mid-turn and must not be used as the identity, nor may the host derive turn-start on its own.
+_Avoid_: 语音段号（会在一句话中间变）, 文本前缀, 宿主自己推导 turn-start
+
+**原始 ASR index（asr_index）**:
+The top-level `index` on each ASR message, identifying the current VAD segment. It may change mid-sentence and is not the turn identity; the host only forwards it to IC, which derives **话轮身份**.
+_Avoid_: 话轮身份, turn_index
 
 **待回答话轮**:
 一个已经到达 HIGH 的话轮，只差 StartLux 的结束判断尚未返回；回答所需的证据在到达 HIGH 时被冻结保存。

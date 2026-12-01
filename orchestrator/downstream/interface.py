@@ -49,8 +49,8 @@ class AsrFinal:
     token_times_ms: List[tuple] = field(default_factory=list)  # [[start_ms, end_ms, ch, prob], ...]
     speaker_id: Optional[str] = None
     is_final: bool = False        # True = 整条流结束
-    #: 本轮话轮身份（见 ``AsrState.turn_index``）；IC 用它做同句归属。
-    turn_index: int = 0
+    #: 服务端消息顶层的原始 ``index``（per-VAD 段号）；IC 用它推导话轮身份。
+    asr_index: int = 0
     # 同 AsrPartial.state —— 五个离散状态量的快照
     state: Optional[Dict[str, str]] = None
     kind: Literal["asr.final"] = "asr.final"
