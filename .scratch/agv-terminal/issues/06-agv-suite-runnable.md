@@ -16,3 +16,4 @@
 
 - 2026-11-30：41 条全部转为 `runnable`，回放链路按 suite 声明 `terminal_kind: agv` 与 `media_dir: agv` 跑通；11/12/16 的 Demo2 观测已按素材实际话术对齐。本轮未全绿：TTS / ASR 出现拒连，另有 mouth-subject 锚点、YIELD 连发等行为缺口。明细、分类与 07 前置条件见 [`06-results.md`](../06-results.md)。
 - 2026-12-01：素材与 SOP 更新后复核：43 个 mkv 全部对应 SOP，D17 无视频（`agv-D17-1` 改 blocked），可用 clip 为 40。A07 按 SOP 逐条改观测（部分 clip 允许 ANSWER，不再一律要求 YIELD）；A26 的 Agent 垫话降为软备注；ADD01 补主体应答与拒绝画外音 YIELD；A06 改为「WAIT 后对目标句 ANSWER」。明细见 [`06-results.md`](../06-results.md) 的 2026-12-01 节。
+- 2026-12-01 13:04：SOP 修正 D17，补上 `s-f55048a6aeff-raw.mkv` 引用；该文件尚未进 `test_data/agv/`，`agv-D17-1` 仍 `blocked`，原因改为「素材文件未到」。其余 case 与 SOP 映射不变。

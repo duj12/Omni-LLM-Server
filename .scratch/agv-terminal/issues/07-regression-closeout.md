@@ -17,3 +17,4 @@
 ## Comments
 
 - 2026-11-30：外部欢迎与导航活动是真实 AGV 运行时事件，本仓库的简易编排不模拟（`/v1/ic/greet` 对 AGV `face_voice` 返回 409 是此限制）。本仓库只验证 IC 侧实现；端到端验收需 **E2EMPServer + 真实 AGV 小车**。见 ADR 0004「验证边界」。
+- 2026-12-01：AGV 首轮全量回放 26 PASS / 14 FAIL；失败项按「ASR 定稿改写丢口型锚 / ASR 并话轮 / 唇动误报 / 素材前提」分类，明细见 [`06-results.md`](../06-results.md)。D17 的新 SOP 视频 `s-f55048a6aeff-raw.mkv` 尚未到 `test_data/agv/`，本轮仍按 40 条可跑计。

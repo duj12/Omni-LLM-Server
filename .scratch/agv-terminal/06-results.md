@@ -3,6 +3,8 @@
 **结论：套件与回放链路已接通，41 条全部 `runnable`；本轮未全绿。** 失败项已按「fixture / 观测 / 行为缺口 / 环境」分类，留给 07 在测试数据与后端服务稳定后复跑。
 
 > 2026-12-01 复核：素材与 SOP 更新后，D17 无视频改为 `blocked`，当前绿线为 **40 条**；A07 / A26 / ADD01 / A06 的观测已按新 SOP 调整。下面的历史回放记录保留原样，最新口径见文末「2026-12-01 素材更新与复核」。
+>
+> 2026-12-01 13:04 SOP 再次修正：D17 补了视频引用 `s-f55048a6aeff-raw.mkv`，但 `test_data/agv/` 里还没有这个文件；`agv-D17-1` 继续 `blocked`，等素材到位。
 
 ## 运行方式
 
@@ -149,9 +151,9 @@ S1 测试相应改为「长时间 tick 仍保持导航，显式 `idle` 才恢复
 
 - `test_data/agv/` 更新后共 43 个 mkv；SOP 的 43 个引用全部命中，无缺失、
   无多余、无重复。3 个属于划掉的 D23 / A39 / D24，**可用 clip 为 40 条**。
-- D17 在新版 SOP 中没有视频，原 `agv-D17-1` 指向的
-  `s-72712cedc5ec-raw.mkv` 已不存在：改为 `blocked`，原因「SOP D17 无视频，
-  等素材」。
+- D17 在新版 SOP 中改为引用 `s-f55048a6aeff-raw.mkv`；该文件目前不在
+  `test_data/agv/`，`agv-D17-1` 保持 `blocked`，等素材到位后再翻
+  `runnable`。此前指向的 `s-72712cedc5ec-raw.mkv` 已不存在。
 - A07 按新 SOP 逐条改观测：
   - `b131`：要求「终端产品」和「星云」都被 ANSWER；
   - `8d6f` / `5dc6`：要求新问题被 ANSWER（允许先 YIELD）；
@@ -165,3 +167,15 @@ S1 测试相应改为「长时间 tick 仍保持导航，显式 `idle` 才恢复
   ANSWER，且 WAIT 之前不得先答。
 - `cases.json` 的 `source_md` 指向新路径；spec / ADR / ticket / scorer 的
   计数同步为 40 条、43 个 mkv。
+
+### 2026-12-01 13:04 SOP 修正
+
+- SOP 给 D17 补了 `s-f55048a6aeff-raw.mkv`，但该文件尚未放到
+  `test_data/agv/`：SOP 44 个引用中 43 个命中，缺 1 个。
+- `agv-D17-1` 的 `video` 改为该文件名，`source` 改为
+  `md#agv / D17 / s-f55048a6aeff-raw.mkv (12-01)`，状态仍为 `blocked`，
+  原因改为「素材文件未到」。
+- 其余 SOP 行与 `cases.json` 的视频映射、观测口径一致，未改。
+- D15 复核：用户进场时没有说话；3.0s 的 `lip=HIGH` 是入场运动模糊导致的
+  唇动误报，配合画外音转写触发了 `user_has_spoken`，会话提前进入
+  LISTENING，因而没有 GREET。归为感知输入（唇动误报），不是素材前提不符。
