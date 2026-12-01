@@ -8,7 +8,7 @@
 
 - [ ] 大屏 388 条 IC 测试全绿
 - [ ] `big_screen` 可跑 clip 全绿；`v2-13-*` / `v2-14` / `v2-15` 仍 blocked 且不计入绿线
-- [ ] AGV 40 条 clip 全绿
+- [ ] AGV 41 条 clip 全绿
 - [ ] ADD1 导航与 ADD2 点击提问的注入证据归档到 tracker
 - [ ] 终端形态、活动、外部结束、点击提问在快照与日志中可查
 - [ ] blocked 清单只剩 SOP13 / 14 / 15（等更完整视频）与 ADD1 / ADD2（无 video）
@@ -17,4 +17,4 @@
 ## Comments
 
 - 2026-11-30：外部欢迎与导航活动是真实 AGV 运行时事件，本仓库的简易编排不模拟（`/v1/ic/greet` 对 AGV `face_voice` 返回 409 是此限制）。本仓库只验证 IC 侧实现；端到端验收需 **E2EMPServer + 真实 AGV 小车**。见 ADR 0004「验证边界」。
-- 2026-12-01：AGV 首轮全量回放 26 PASS / 14 FAIL；失败项按「ASR 定稿改写丢口型锚 / ASR 并话轮 / 唇动误报 / 素材前提」分类，明细见 [`06-results.md`](../06-results.md)。D17 的新 SOP 视频 `s-f55048a6aeff-raw.mkv` 尚未到 `test_data/agv/`，本轮仍按 40 条可跑计。
+- 2026-12-01：AGV 首轮全量回放 26 PASS / 14 FAIL；失败项按「ASR 定稿改写丢口型锚 / ASR 并话轮 / 唇动误报 / 素材前提」分类，明细见 [`06-results.md`](../06-results.md)。D17 的 `s-f55048a6aeff-raw.mkv` 已到位并回放 PASS，当前按 41 条可跑计。

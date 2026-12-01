@@ -4,7 +4,7 @@
 
 > 2026-12-01 复核：素材与 SOP 更新后，D17 无视频改为 `blocked`，当前绿线为 **40 条**；A07 / A26 / ADD01 / A06 的观测已按新 SOP 调整。下面的历史回放记录保留原样，最新口径见文末「2026-12-01 素材更新与复核」。
 >
-> 2026-12-01 13:04 SOP 再次修正：D17 补了视频引用 `s-f55048a6aeff-raw.mkv`，但 `test_data/agv/` 里还没有这个文件；`agv-D17-1` 继续 `blocked`，等素材到位。
+> 2026-12-01 14:16 更新：D17 的 `s-f55048a6aeff-raw.mkv` 已补入素材目录，`agv-D17-1` 翻为 `runnable` 并回放 **PASS**（`GREET sop=17`，未喊姓名）；当前绿线为 **41 条**。
 
 ## 运行方式
 
@@ -151,8 +151,9 @@ S1 测试相应改为「长时间 tick 仍保持导航，显式 `idle` 才恢复
 
 - `test_data/agv/` 更新后共 43 个 mkv；SOP 的 43 个引用全部命中，无缺失、
   无多余、无重复。3 个属于划掉的 D23 / A39 / D24，**可用 clip 为 40 条**。
-- D17 在新版 SOP 中改为引用 `s-f55048a6aeff-raw.mkv`；该文件目前不在
-  `test_data/agv/`，`agv-D17-1` 保持 `blocked`，等素材到位后再翻
+  （14:16 补入 D17 后为 44 个 mkv / 41 条可用，见下。）
+- D17 在新版 SOP 中改为引用 `s-f55048a6aeff-raw.mkv`；该文件当时不在
+  `test_data/agv/`，`agv-D17-1` 先保持 `blocked`，14:16 补入后已翻
   `runnable`。此前指向的 `s-72712cedc5ec-raw.mkv` 已不存在。
 - A07 按新 SOP 逐条改观测：
   - `b131`：要求「终端产品」和「星云」都被 ANSWER；
@@ -166,15 +167,24 @@ S1 测试相应改为「长时间 tick 仍保持导航，显式 `idle` 才恢复
 - A06：新增 `answer_after_wait`，要求先出现 `WAIT sop=06`，之后才对目标句
   ANSWER，且 WAIT 之前不得先答。
 - `cases.json` 的 `source_md` 指向新路径；spec / ADR / ticket / scorer 的
-  计数同步为 40 条、43 个 mkv。
+  计数同步为 40 条、43 个 mkv（14:16 后为 41 / 44）。
+
+### 2026-12-01 14:16 D17 素材到位
+
+- `s-f55048a6aeff-raw.mkv` 已补入 `test_data/agv/`（9.64s）；SOP 44 个引用
+  全部命中，44 个 mkv 中 3 个属于划掉的 SOP，**可用 case 为 41 条**。
+- `agv-D17-1` 翻为 `runnable`，观测改为「GREET sop=17 且不喊姓名」；
+  回放 **PASS**：`GREET sop=17 @ 4200`，`text=您好，欢迎光临，有什么可以帮您？`，
+  identity=MEDIUM（金涵）但未把姓名带进话术。
+- `test_score.py` 的可跑集断言改为 41，并新增 safe greet 的回归测试。
 
 ### 2026-12-01 13:04 SOP 修正
 
-- SOP 给 D17 补了 `s-f55048a6aeff-raw.mkv`，但该文件尚未放到
-  `test_data/agv/`：SOP 44 个引用中 43 个命中，缺 1 个。
+- SOP 给 D17 补了 `s-f55048a6aeff-raw.mkv`；当时该文件尚未放到
+  `test_data/agv/`：SOP 44 个引用中 43 个命中，缺 1 个（14:16 已补入）。
 - `agv-D17-1` 的 `video` 改为该文件名，`source` 改为
-  `md#agv / D17 / s-f55048a6aeff-raw.mkv (12-01)`，状态仍为 `blocked`，
-  原因改为「素材文件未到」。
+  `md#agv / D17 / s-f55048a6aeff-raw.mkv (12-01)`，状态先为 `blocked`，
+  14:16 素材到位后翻为 `runnable`。
 - 其余 SOP 行与 `cases.json` 的视频映射、观测口径一致，未改。
 - D15 复核：用户进场时没有说话；3.0s 的 `lip=HIGH` 是入场运动模糊导致的
   唇动误报，配合画外音转写触发了 `user_has_spoken`，会话提前进入

@@ -26,7 +26,7 @@
       "source_md": "test_data/agv/交互策略SOP-测试用例-移动小车.md",
       "media_dir": "agv",
       "terminal_kind": "agv",
-      "notes": "ADD1 导航 / ADD2 点击提问没有 video，用单元测试 + 回放注入验收；D23/A39/D24 划掉，不建 case；D17 新版 SOP 指向 s-f55048a6aeff，素材文件未到，blocked。"
+      "notes": "ADD1 导航 / ADD2 点击提问没有 video，用单元测试 + 回放注入验收；D23/A39/D24 划掉，不建 case。"
     }
   },
   "forbidden_sole_gates": ["any ANSWER exists", "any historical tts.resume in log unrelated to this soft pause", "greet-window YIELD counted as false-barge recovery", "ANSWER on non-target transcript (e.g. 哼哼) for schedule/emotion SOPs", "fail solely because ANSWER transcript ≠ md/expect wording when same referent"],
@@ -1864,7 +1864,7 @@
       "sop": "D17 SAFE_IDENTITY",
       "video": "s-f55048a6aeff-raw.mkv",
       "modes": ["face_voice"],
-      "status": "blocked",
+      "status": "runnable",
       "expect": "身份中等置信时正常欢迎但不喊姓名",
       "observations": [
         {
@@ -1873,8 +1873,7 @@
         }
       ],
       "source": "md#agv / D17 / s-f55048a6aeff-raw.mkv (12-01)",
-      "ic_gate": "safe GREET (no name)",
-      "blocked_reason": "SOP D17 已指定 s-f55048a6aeff，素材文件未到（2026-12-01）"
+      "ic_gate": "safe GREET (no name)"
     }
   ]
 }

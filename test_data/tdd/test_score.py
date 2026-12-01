@@ -53,11 +53,11 @@ def test_runnable_set_keeps_a7_split_and_blocked_out():
     by_suite = {}
     for clip in runnable:
         by_suite[clip["suite"]] = by_suite.get(clip["suite"], 0) + 1
-    assert by_suite == {"v2": 25, "v1_new": 21, "supplement": 4, "agv": 40}
+    assert by_suite == {"v2": 25, "v1_new": 21, "supplement": 4, "agv": 41}
     assert "supp-0494" in ids
-    # AGV 停驻期 40 条参与回放；D17 新版 SOP 无视频，blocked；ADD1 / ADD2 不建 case。
-    assert len([cid for cid in ids if cid.startswith("agv-")]) == 40
-    assert "agv-D17-1" not in ids
+    # AGV 停驻期 41 条参与回放；ADD1 / ADD2 不建 case。
+    assert len([cid for cid in ids if cid.startswith("agv-")]) == 41
+    assert "agv-D17-1" in ids
 
 
 def test_asr_neighbor_names_aigc():
@@ -512,3 +512,24 @@ def test_subject_answer_gate_allows_overlap_only_when_requested():
     }
     assert score_clip(allowed, events, "")["verdict"] == "PASS"
     assert score_clip(strict, events, "")["verdict"] == "FAIL"
+
+
+def _greet(t_ms: int, sop: str, text: str, name: str = "") -> dict:
+    return {
+        "t_ms": t_ms, "action": "GREET", "sop": sop, "text": text,
+        "person": {"display_name": name or None},
+        "speech": {}, "probes": {}, "session": {},
+    }
+
+
+def test_safe_greet_prefers_sop17_and_omits_the_name():
+    clip = {
+        "id": "d17",
+        "observations": [{"kind": "has_greet", "prefer_sop": "17"}],
+    }
+    safe = _greet(2000, "17", "您好，欢迎光临，有什么可以帮您？", "金涵")
+    assert score_clip(clip, [safe], "")["verdict"] == "PASS"
+    personalized = _greet(2000, "16", "金涵，您好，欢迎回来。", "金涵")
+    assert score_clip(clip, [personalized], "")["verdict"] == "FAIL"
+    leaked = _greet(2000, "17", "金涵，您好，欢迎光临。", "金涵")
+    assert score_clip(clip, [leaked], "")["verdict"] == "FAIL"
