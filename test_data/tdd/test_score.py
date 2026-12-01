@@ -53,10 +53,11 @@ def test_runnable_set_keeps_a7_split_and_blocked_out():
     by_suite = {}
     for clip in runnable:
         by_suite[clip["suite"]] = by_suite.get(clip["suite"], 0) + 1
-    assert by_suite == {"v2": 25, "v1_new": 21, "supplement": 4, "agv": 41}
+    assert by_suite == {"v2": 25, "v1_new": 21, "supplement": 4, "agv": 40}
     assert "supp-0494" in ids
-    # AGV 停驻期 41 条全部参与回放；ADD1 / ADD2 没有 video，不建 case。
-    assert len([cid for cid in ids if cid.startswith("agv-")]) == 41
+    # AGV 停驻期 40 条参与回放；D17 新版 SOP 无视频，blocked；ADD1 / ADD2 不建 case。
+    assert len([cid for cid in ids if cid.startswith("agv-")]) == 40
+    assert "agv-D17-1" not in ids
 
 
 def test_asr_neighbor_names_aigc():
@@ -447,3 +448,67 @@ def test_ic_event_record_preserves_the_turn_block():
 def test_cases_roundtrip_version():
     raw = json.loads(CASES.read_text(encoding="utf-8"))
     assert raw["version"] == 2
+
+
+def test_has_yield_or_answer_accepts_either_evidence():
+    clip = {"id": "a07", "observations": [{"kind": "has_yield_or_answer"}]}
+    assert score_clip(clip, [_answer(1000, "好我知道了")], "")["verdict"] == "PASS"
+    assert score_clip(
+        clip, [_yield(1000, "停，我不想听了", "true_interrupt")], "")["verdict"] == "PASS"
+    held = {"t_ms": 1000, "action": "HOLD", "speech": {}, "probes": {}, "session": {}}
+    assert score_clip(clip, [held], "")["verdict"] == "FAIL"
+
+
+def test_answer_after_wait_requires_a_wait_before_the_target():
+    clip = {
+        "id": "a06",
+        "observations": [{"kind": "answer_after_wait", "pattern": "会议室"}],
+    }
+    wait = {
+        "t_ms": 1000, "action": "WAIT", "sop": "06",
+        "speech": {}, "probes": {}, "session": {},
+    }
+    target = _answer(2000, "带我去会议室")
+    assert score_clip(clip, [wait, target], "")["verdict"] == "PASS"
+    assert score_clip(
+        clip, [_answer(500, "带我去会议室"), wait, target], "")["verdict"] == "FAIL"
+    assert score_clip(clip, [target], "")["verdict"] == "FAIL"
+    assert score_clip(clip, [wait, _answer(2000, "哼哼")], "")["verdict"] == "FAIL"
+
+
+def test_subject_answer_gate_rejects_asides_and_yield():
+    clip = {
+        "id": "add01",
+        "observations": [{"kind": "answer_subject_ignore_asides", "pattern": "介绍.*公司"}],
+    }
+    subject = _answer(2000, "给我介绍一下你们公司吧", reply=True)
+    aside = _answer(500, "旁边人说今天天气不错", reply=False)
+    assert score_clip(clip, [subject], "")["verdict"] == "PASS"
+    assert score_clip(clip, [aside], "")["verdict"] == "FAIL"
+    assert score_clip(
+        clip, [subject, _yield(1500, "旁边人插话", "true_interrupt")], "")["verdict"] == "FAIL"
+
+
+def test_subject_answer_gate_allows_overlap_only_when_requested():
+    events = [
+        {"t_ms": 1000, "action": "HOLD",
+         "speech": {"overlap_detected": True}, "probes": {}, "session": {}},
+        _yield(1500, "旁边人插话", "true_interrupt"),
+    ]
+    allowed = {
+        "id": "add01-overlap",
+        "observations": [{
+            "kind": "answer_subject_ignore_asides",
+            "pattern": "介绍.*公司",
+            "allow_overlap_pass": True,
+        }],
+    }
+    strict = {
+        "id": "add01-strict",
+        "observations": [{
+            "kind": "answer_subject_ignore_asides",
+            "pattern": "介绍.*公司",
+        }],
+    }
+    assert score_clip(allowed, events, "")["verdict"] == "PASS"
+    assert score_clip(strict, events, "")["verdict"] == "FAIL"

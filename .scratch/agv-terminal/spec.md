@@ -11,7 +11,7 @@ InteractionCore（IC）今天只有「感知模式」一个会话级维度，规
 - 导航期间 AGV 只做纯语音交互：不看人脸、不看 VLM，但仍要正常应答、等待、打断与附和。
 - AGV 的会话**不应由 IC 自己结束**：A39、D23、D24 都不做；结束只能来自宿主生命周期或外部结束请求，且外部结束要求 IC 先播结束语、播完再结束。
 - 屏幕点击提问（ADD2）是新的显式输入：不依赖人脸或口型，必须回答；正在播报时要强制打断。
-- 现有规则表无法表达这些差异，也没有地方放外部结束、点击提问、导航活动；AGV 的 41 条测试素材已经就位，但 suite 与代码都没有终端维度，无法验收。
+- 现有规则表无法表达这些差异，也没有地方放外部结束、点击提问、导航活动；AGV 的 40 条测试素材已经就位，但 suite 与代码都没有终端维度，无法验收。
 
 ## Solution
 
@@ -55,7 +55,7 @@ InteractionCore（IC）今天只有「感知模式」一个会话级维度，规
 26. As an IC 维护者, I want 导航降级复用纯语音规则集, so that 不出现第三套几乎重复的规则表。
 27. As an IC 维护者, I want 两个不同终端的引擎在同一进程内互不影响, so that 未来同进程共存时不需要返工。
 28. As a 测试工程师, I want `agv` suite 与 `big_screen` 素材分目录、按 suite 解析, so that 重组素材不会再让所有 case 路径失效。
-29. As a 测试工程师, I want AGV 的 41 条 clip 在实现落地后能一键从 blocked 翻 runnable, so that 验收范围明确且可追踪。
+29. As a 测试工程师, I want AGV 的 40 条 clip 在实现落地后能一键从 blocked 翻 runnable, so that 验收范围明确且可追踪。
 30. As a 测试工程师, I want 导航与点击提问用注入方式验收, so that 没有 video 的新行为也有端到端证据。
 31. As a 测试工程师, I want SOP13/14/15 暂缓但不删除, so that 更完整的视频到位后可以恢复。
 32. As a 产品经理, I want 未来桌面小屏加摄像头时只改能力声明, so that 终端形态枚举不会随硬件版本膨胀。
@@ -113,7 +113,7 @@ InteractionCore（IC）今天只有「感知模式」一个会话级维度，规
 - **S2（编排会话边界）**：`ClientHello` 终端声明到达与校验、`SessionReady` 回显、三个控制接口接线、AGV 不启 Omni、回放 `agv` suite 的代表 clip。
 - **先例**：`test_mode_gates.py`（规则逐条）、`test_voice_only_session.py`（模式行为）、`test_external_greet.py`（外部输入）、`test_ic_inprocess_isolation.py`（多引擎隔离）、`test_data/tdd`（回放与打分）。
 - **回归**：大屏 IC 全量 388 条测试 + `v2` / `v1_new` 现有 clip；`v2-13-*` / `v2-14` / `v2-15` 已暂缓为 blocked，不计入绿线。
-- **AGV 素材**：`agv` suite 41 条 case 已写好，当前全部 blocked（等实现）；实现落地后翻 `runnable`，若有转写类 needle 与真实 ASR 不一致，按「语义一致」原则调整，不改判定逻辑。
+- **AGV 素材**：`agv` suite 40 条 case 已写好，当前全部 blocked（等实现）；实现落地后翻 `runnable`，若有转写类 needle 与真实 ASR 不一致，按「语义一致」原则调整，不改判定逻辑。
 - **无 video 的行为**：ADD1 导航与 ADD2 点击提问用 S1 单测 + S2 注入验收。
 
 ## Out of Scope
@@ -129,6 +129,6 @@ InteractionCore（IC）今天只有「感知模式」一个会话级维度，规
 
 - 素材：`test_data/agv/` 与 `test_data/big_screen/`；suite 通过 `media_dir` 解析，不再假设素材在根目录。
 - AGV 文档中被划掉的 D23 / A39 / D24 不建 case；对应录像保留作参考。
-- 11-26 与 11-27 两批素材是同一台 AGV、同一场景、不同录制方式，44 条 mkv 全部可用；其中 3 条属于划掉的 SOP，故可用 case 为 41 条。
+- 2026-11-30 更新后的素材共 43 条 mkv：其中 3 条属于划掉的 SOP（D23 / A39 / D24），D17 无视频，故可用 case 为 40 条。
 - SOP13/14/15 等更完整视频，暂缓评测，条目保留。
 - 实施顺序建议：终端形态与规则表 → 导航降级 → 外部结束 → 点击提问 → 编排接线 → 全量回归。

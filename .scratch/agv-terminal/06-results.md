@@ -2,6 +2,8 @@
 
 **结论：套件与回放链路已接通，41 条全部 `runnable`；本轮未全绿。** 失败项已按「fixture / 观测 / 行为缺口 / 环境」分类，留给 07 在测试数据与后端服务稳定后复跑。
 
+> 2026-12-01 复核：素材与 SOP 更新后，D17 无视频改为 `blocked`，当前绿线为 **40 条**；A07 / A26 / ADD01 / A06 的观测已按新 SOP 调整。下面的历史回放记录保留原样，最新口径见文末「2026-12-01 素材更新与复核」。
+
 ## 运行方式
 
 ```bash
@@ -142,3 +144,24 @@ S1 测试相应改为「长时间 tick 仍保持导航，显式 `idle` 才恢复
 未改：`Activity` 的 API 字面量与中文术语的张力、三个控制接口的重复分支、
 多处以裸字符串传 `terminal_kind` / `activity`、活动状态三处并存、S2 路由级
 覆盖。这些改动面更大，留待 07 之后按需处理。
+
+## 2026-12-01 素材更新与复核
+
+- `test_data/agv/` 更新后共 43 个 mkv；SOP 的 43 个引用全部命中，无缺失、
+  无多余、无重复。3 个属于划掉的 D23 / A39 / D24，**可用 clip 为 40 条**。
+- D17 在新版 SOP 中没有视频，原 `agv-D17-1` 指向的
+  `s-72712cedc5ec-raw.mkv` 已不存在：改为 `blocked`，原因「SOP D17 无视频，
+  等素材」。
+- A07 按新 SOP 逐条改观测：
+  - `b131`：要求「终端产品」和「星云」都被 ANSWER；
+  - `8d6f` / `5dc6`：要求新问题被 ANSWER（允许先 YIELD）；
+  - `6135`：ANSWER 或 YIELD 均可；
+  - `dd9a` / `2f33`：保持必须 YIELD。
+  之前 A07-1/3/5 的失败是观测过严，不再计作 IC 行为缺口。
+- A26：Agent 垫话降为 `agent_gate` 软备注，IC 硬门改为正常 ANSWER 一次。
+- ADD01：新增 `answer_subject_ignore_asides`，要求回答「介绍公司」且不因
+  画外音 ANSWER/YIELD；`02bf` 保留 SOP 的例外，判 overlap 也算通过。
+- A06：新增 `answer_after_wait`，要求先出现 `WAIT sop=06`，之后才对目标句
+  ANSWER，且 WAIT 之前不得先答。
+- `cases.json` 的 `source_md` 指向新路径；spec / ADR / ticket / scorer 的
+  计数同步为 40 条、43 个 mkv。
