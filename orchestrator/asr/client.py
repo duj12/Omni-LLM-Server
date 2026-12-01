@@ -418,6 +418,14 @@ class AsrState:
     transcript: str = ""
     asr_confidence: str = NONE
     turn_complete_confidence: str = NONE
+    #: 服务端消息顶层的 ``index``（当前 VAD 段）。一句话常被拆成多段，定稿
+    #: 到达时它可能已经跳到下一段；只用于观测/调试，不作为同句身份。
+    #: 0 = 服务端没给。
+    segment_index: int = 0
+    #: 本轮（一次开口到 ``完=HIGH``）的起点段号。ASR 会把一句话拆成多个 VAD
+    #: 段（「哎，我刚下班。」+「帮我计划一下日程吧。」），末段的 ``index`` 会
+    #: 跳到下一段；用起点段号才能把整轮当成同一句。0 = 还没有正文。
+    turn_index: int = 0
 
     # ---- 感知字段（2026-10-29 起透传，服务端 ``enable_perception=true``）----
     #
@@ -444,6 +452,8 @@ class AsrState:
             "transcript": self.transcript,
             "asr_confidence": self.asr_confidence,
             "turn_complete_confidence": self.turn_complete_confidence,
+            "segment_index": self.segment_index,
+            "turn_index": self.turn_index,
             # 感知字段原样带出（IC 只读它认识的键，多出来的键无害；
             # UI / 调试 / 后续消费方靠它们拿到服务端的感知结果）。
             "language": self.language,
@@ -528,6 +538,18 @@ class AsrStateTracker:
 
         st = msg.get("state")
         if isinstance(st, dict) and st:
+            index = int(msg.get("index") or 0)
+            text = str(st.get("transcript") or "")
+            prev_tc = self._state.turn_complete_confidence
+            # 上一轮已经 完=HIGH ⇒ 本条一定属于新一轮：有正文就用本条 index，
+            # 空正文帧（新轮开口前的状态帧）先把身份清掉，等第一句正文再取。
+            # 同一轮被 ASR 拆成多个 VAD 段时 prev_tc 不是 HIGH → 沿用起点。
+            if prev_tc == HIGH:
+                turn_index = index if text else 0
+            elif text and not self._state.turn_index:
+                turn_index = index
+            else:
+                turn_index = self._state.turn_index
             self._state = AsrState(
                 user_speaking_confidence=_tier(st.get("user_speaking_confidence")),
                 barge_in_confidence=_tier(st.get("barge_in_confidence")),
@@ -535,6 +557,8 @@ class AsrStateTracker:
                 asr_confidence=_tier(st.get("asr_confidence")),
                 turn_complete_confidence=_tier(
                     st.get("turn_complete_confidence")),
+                segment_index=index,
+                turn_index=turn_index,
                 language=_opt_str(st.get("language")),
                 language_prob=_opt_float(st.get("language_prob")),
                 language_switch=_opt_bool(st.get("language_switch")),
@@ -574,6 +598,9 @@ class AsrStateTracker:
                 transcript=self._state.transcript,
                 asr_confidence=self._state.asr_confidence,
                 turn_complete_confidence=self._state.turn_complete_confidence,
+                # 段号是「刚说完这一段」的身份，与 信/完 同档保留一拍。
+                segment_index=self._state.segment_index,
+                turn_index=self._state.turn_index,
                 # 感知字段是**本轮结论**（描述刚说完的那一段），与 信/完
                 # 同档保留一拍；下一拍一起清空。
                 language=self._state.language,

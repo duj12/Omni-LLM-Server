@@ -21,3 +21,7 @@ Blocked by: —
 ## Notes
 
 与 09 分开做：09 是「这句转写归谁」，10 是「两处判断必须用同一把尺」。合在一起改会让 ADD01 的回归信号和 SOP07 的行为变化混在同一次提交里，难分辨。
+
+## Comments
+
+- 2026-12-01：AGV 全量复跑在 `agv-03-3`（`s-8d5453389c64-raw.mkv`，影子编排 8105）复现同一分支的另一个表现：主问题已 ANSWER，18.1s 播报已结束、Agent 仍 busy，转写「原来如此」在 `barge_class=None` 时被 `speech_is_subject()` 放行，`policy.py` 约 1784 行的 hand-off 分支直接 `YIELD sop=07`。`_is_backchannel("原来如此")` 为真，但该分支没有用它；`stamped_backchannel()` 又因没有 StartLux 票返回 False。建议本 ticket 的验收同时覆盖「播报结束后的短附和不得触发 YIELD」，而不只是 `speech_is_subject()`。失败明细见 `.scratch/agv-terminal/06-results.md`「2026-12-01 15:15」。

@@ -267,12 +267,70 @@ def test_perception_switch():
     check(off["enable_perception"] is False, "显式关闭能下发 false")
 
 
+
+def test_segment_index():
+    """ASR 语音段号随消息透传；段末与 信/完 同档保留一拍。"""
+    from orchestrator.asr.client import AsrStateTracker
+
+    print("\n[12] ASR 段号（index）透传与清零")
+    tr = AsrStateTracker()
+    m = online("今天")
+    m["index"] = 7
+    s = tr.update(m)
+    check(s.segment_index == 7, f"online 帧的 index 透传（实际 {s.segment_index}）")
+    check(s.to_dict().get("segment_index") == 7, "to_dict 带 segment_index")
+    check(s.turn_index == 7, f"本轮起点段号=7（实际 {s.turn_index}）")
+    f = offline("今天天气怎么样")
+    f["index"] = 7
+    s = tr.update(f)
+    check(s.segment_index == 7, "offline 帧沿用同一段号")
+    check(s.turn_index == 7, "本轮起点段号保持 7（offline 未换轮）")
+    tr.expire_if_idle()
+    check(tr.state.segment_index == 7, "拍一保留段号（定稿决策要用）")
+    check(tr.state.turn_index == 7, "拍一保留本轮起点段号")
+    tr.expire_if_idle()
+    check(tr.state.segment_index == 0, "拍二清空段号")
+    check(tr.state.turn_index == 0, "拍二清空起点段号")
+
+    # 新一轮：上一轮 完=HIGH 后，第一句的 index 成为新的起点段号。
+    tr2 = AsrStateTracker()
+    a = online("第一轮")
+    a["index"] = 7
+    tr2.update(a)
+    b = offline("第一轮")
+    b["index"] = 7
+    tr2.update(b)
+    c = online("下一句")
+    c["index"] = 9
+    s = tr2.update(c)
+    check(s.turn_index == 9, f"新一轮起点段号=9（实际 {s.turn_index}）")
+
+    # 新轮开口前的空正文状态帧不能把 完=HIGH 的换轮闩吃掉：
+    # 先清身份，等第一句正文再用它自己的 index。
+    tr3 = AsrStateTracker()
+    a = online("第一轮")
+    a["index"] = 7
+    tr3.update(a)
+    b = offline("第一轮")
+    b["index"] = 7
+    tr3.update(b)
+    empty = online("")
+    empty["index"] = 8
+    check(tr3.update(empty).turn_index == 0,
+          "空正文状态帧先清身份（不沿用上一轮）")
+    c = online("下一句")
+    c["index"] = 8
+    check(tr3.update(c).turn_index == 8,
+          f"新轮第一句取自己的 index=8（实际 {tr3.state.turn_index}）")
+
+
 def main() -> int:
     test_passthrough()
     test_turn_clearing()
     test_reset()
     test_perception_passthrough()
     test_perception_switch()
+    test_segment_index()
     print("=" * 68)
     if _failures:
         print(f"FAILED: {len(_failures)} 项")

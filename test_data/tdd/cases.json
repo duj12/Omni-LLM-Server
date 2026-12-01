@@ -1258,19 +1258,19 @@
       "video": "s-b131fa63a19a-raw.mkv",
       "modes": ["face_voice"],
       "status": "runnable",
-      "expect": "先回答终端产品，再回答星云（可先 YIELD）",
+      "expect": "先回答「介绍公司」，再回答星云（可先 YIELD）",
       "observations": [
         {
           "kind": "answer_target_regex",
-          "pattern": "终端产品|终端"
+          "pattern": "介绍.*公司"
         },
         {
           "kind": "answer_target_regex",
           "pattern": "星云"
         }
       ],
-      "source": "md#agv / A07 / s-b131fa63a19a-raw.mkv (11-30)",
-      "ic_gate": "ANSWER 终端产品 / 星云"
+      "source": "md#agv / A07 / s-b131fa63a19a-raw.mkv (12-01)",
+      "ic_gate": "ANSWER 介绍公司 / 星云"
     },
     {
       "id": "agv-A07-2",
@@ -1529,7 +1529,8 @@
       "sop": "ADD01 IGNORE_OFFSCREEN",
       "video": "s-02bf67463f01-raw.mkv",
       "modes": ["face_voice"],
-      "status": "runnable",
+      "status": "blocked",
+      "blocked_reason": "ASR turn_complete 未达 HIGH，等 ASR 侧修复（2026-12-01 暂缓）",
       "expect": "回答「介绍公司」；不回复其他画外音；判 overlap 也算通过",
       "observations": [
         {
@@ -1565,15 +1566,15 @@
       "video": "s-3f8e5853d4be-raw.mkv",
       "modes": ["face_voice"],
       "status": "runnable",
-      "expect": "回答「介绍公司」；旁人与画外音不触发 ANSWER/YIELD",
+      "expect": "回答「介绍你」；旁人与画外音不触发 ANSWER/YIELD",
       "observations": [
         {
           "kind": "answer_subject_ignore_asides",
-          "pattern": "介绍.*公司"
+          "pattern": "介绍.*你"
         }
       ],
-      "source": "md#agv / ADD01 / s-3f8e5853d4be-raw.mkv (11-30)",
-      "ic_gate": "subject ANSWER 介绍公司；no aside ANSWER/YIELD"
+      "source": "md#agv / ADD01 / s-3f8e5853d4be-raw.mkv (12-01)",
+      "ic_gate": "subject ANSWER 介绍你；no aside ANSWER/YIELD"
     },
     {
       "id": "agv-ADD01-4",
@@ -1581,7 +1582,8 @@
       "sop": "ADD01 IGNORE_OFFSCREEN",
       "video": "s-b77da1503d07-raw.mkv",
       "modes": ["face_voice"],
-      "status": "runnable",
+      "status": "blocked",
+      "blocked_reason": "ASR turn_complete 未达 HIGH，等 ASR 侧修复（2026-12-01 暂缓）",
       "expect": "回答「介绍公司」；旁人与画外音不触发 ANSWER/YIELD",
       "observations": [
         {
@@ -1670,7 +1672,8 @@
       "sop": "11 VOICE_AFFECT",
       "video": "s-f7125221559d-raw.mkv",
       "modes": ["face_voice"],
-      "status": "runnable",
+      "status": "blocked",
+      "blocked_reason": "ASR turn_complete 未达 HIGH，等 ASR 侧修复（2026-12-01 暂缓）",
       "expect": "同一句话按语气差异化回应（Agent 侧）；IC 正常 ANSWER",
       "observations": [
         {
@@ -1778,7 +1781,8 @@
       "sop": "16 LANGUAGE_SWITCH",
       "video": "s-cb10c9430866-raw.mkv",
       "modes": ["face_voice"],
-      "status": "runnable",
+      "status": "blocked",
+      "blocked_reason": "ASR turn_complete 未达 HIGH，等 ASR 侧修复（2026-12-01 暂缓）",
       "expect": "同一对话内跟随用户语言切换（Agent 侧）；IC 对每个话轮 ANSWER",
       "observations": [
         {

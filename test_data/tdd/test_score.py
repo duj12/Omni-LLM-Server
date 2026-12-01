@@ -53,10 +53,13 @@ def test_runnable_set_keeps_a7_split_and_blocked_out():
     by_suite = {}
     for clip in runnable:
         by_suite[clip["suite"]] = by_suite.get(clip["suite"], 0) + 1
-    assert by_suite == {"v2": 25, "v1_new": 21, "supplement": 4, "agv": 41}
+    assert by_suite == {"v2": 25, "v1_new": 21, "supplement": 4, "agv": 37}
     assert "supp-0494" in ids
-    # AGV 停驻期 41 条参与回放；ADD1 / ADD2 不建 case。
-    assert len([cid for cid in ids if cid.startswith("agv-")]) == 41
+    # AGV 停驻期 37 条参与回放；ADD1 / ADD2 不建 case。
+    # 2026-12-01 暂缓 4 条：ASR turn_complete 未达 HIGH，等 ASR 侧修复。
+    for cid in ("agv-11-5", "agv-ADD01-1", "agv-ADD01-4", "agv-16-1"):
+        assert cid not in ids
+    assert len([cid for cid in ids if cid.startswith("agv-")]) == 37
     assert "agv-D17-1" in ids
 
 
