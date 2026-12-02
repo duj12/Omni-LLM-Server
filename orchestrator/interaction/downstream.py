@@ -761,12 +761,14 @@ class InteractionDownstream:
                 "apply_lip",
                 lip_speaking_confidence=_conf(st.get("lip_speaking_confidence")),
             )
-            # 身份：只有识别到人才写；否则清空（IC 要求失败时三件套都清）
+            # 身份：只有识别到人才写；否则清空（IC 要求失败时四件套都清）。
+            # 欢迎语正文由人脸服务随 state 给出，这里只做透传。
             self.ic.apply(
                 "apply_identity",
                 identity_id=st.get("identity_id"),
                 identity_confidence=_conf(st.get("identity_confidence")),
                 display_name=st.get("display_name"),
+                greet_text=st.get("greet_text"),
             )
 
         elif isinstance(ev, FaceLipState):
@@ -783,7 +785,8 @@ class InteractionDownstream:
             # 唤醒 = 主目标切换，清身份让 IC 重新学
             if ev.phase == "end":
                 self.ic.apply("apply_identity", identity_id=None,
-                              identity_confidence=NONE, display_name=None)
+                              identity_confidence=NONE, display_name=None,
+                              greet_text=None)
 
         elif isinstance(ev, PlaybackReceipt):
             # ⚠️ **这里不再写 playback_active**。

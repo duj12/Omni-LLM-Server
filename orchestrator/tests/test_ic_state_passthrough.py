@@ -203,7 +203,38 @@ def test_asr_perception_skipped_on_old_ic() -> None:
 
 
 # ====================================================================== #
-#  ② VLM 八键
+#  ② 身份欢迎语
+# ====================================================================== #
+
+def test_face_state_greet_text_forwarded_and_cleared_on_wake_end() -> None:
+    print("\n== 人脸 state 的 greet_text 透传；Wake end 清空 ==")
+    from orchestrator.downstream.interface import FaceState, FaceWake
+
+    d = _mk({"apply_identity": {
+        "identity_id", "identity_confidence", "display_name", "greet_text",
+    }})
+    d._feed(FaceState(
+        t=1,
+        state={
+            "identity_id": "u1",
+            "identity_confidence": "HIGH",
+            "display_name": "张三",
+            "greet_text": "张三，欢迎回来。",
+        },
+        state_seq=1,
+    ))
+    kw = d.ic.last("apply_identity")
+    check(kw.get("greet_text") == "张三，欢迎回来。",
+          f"greet_text 透传（实际 {kw.get('greet_text')!r}）")
+
+    d._feed(FaceWake(t=2, phase="end", track_id=1))
+    kw = d.ic.last("apply_identity")
+    check(kw.get("greet_text") is None,
+          f"Wake end 清空 greet_text（实际 {kw.get('greet_text')!r}）")
+
+
+# ====================================================================== #
+#  ③ VLM 八键
 # ====================================================================== #
 
 def test_vision_forwarded() -> None:

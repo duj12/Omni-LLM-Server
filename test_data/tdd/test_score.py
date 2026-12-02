@@ -525,14 +525,9 @@ def _greet(t_ms: int, sop: str, text: str, name: str = "") -> dict:
     }
 
 
-def test_safe_greet_prefers_sop17_and_omits_the_name():
-    clip = {
-        "id": "d17",
-        "observations": [{"kind": "has_greet", "prefer_sop": "17"}],
-    }
-    safe = _greet(2000, "17", "您好，欢迎光临，有什么可以帮您？", "金涵")
-    assert score_clip(clip, [safe], "")["verdict"] == "PASS"
-    personalized = _greet(2000, "16", "金涵，您好，欢迎回来。", "金涵")
-    assert score_clip(clip, [personalized], "")["verdict"] == "FAIL"
-    leaked = _greet(2000, "17", "金涵，您好，欢迎光临。", "金涵")
-    assert score_clip(clip, [leaked], "")["verdict"] == "FAIL"
+def test_greet_accepts_any_sop_or_wording():
+    """15/16/17 不再按 sop/称呼判定：触发 GREET 即通过。"""
+    clip = {"id": "greet", "observations": [{"kind": "has_greet"}]}
+    for sop in ("15", "16", "17"):
+        greeted = _greet(2000, sop, "金涵，欢迎回来。", "金涵")
+        assert score_clip(clip, [greeted], "")["verdict"] == "PASS"

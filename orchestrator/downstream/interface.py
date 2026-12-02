@@ -204,7 +204,8 @@ class FaceState:
     给 InteractionCore 用 —— 它的 ``apply_face`` / ``apply_track`` /
     ``apply_lip`` / ``apply_identity`` 需要的字段正是这里的
     ``face_present_confidence`` / ``bbox_area_ratio`` / ``track_id`` /
-    ``dwell_ms`` / ``lip_speaking_confidence`` / ``identity_id`` 等。
+    ``dwell_ms`` / ``lip_speaking_confidence`` / ``identity_id`` /
+    ``greet_text`` 等。
     """
     t: int
     state: Dict[str, Any] = field(default_factory=dict)

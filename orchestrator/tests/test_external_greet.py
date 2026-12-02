@@ -20,6 +20,16 @@ class FakeEngine:
         return self.status
 
 
+class FakeEngineWithText(FakeEngine):
+    def request_greet(self, *, display_name=None, identity_id=None, reason=None,
+                      greet_text=None):
+        self.calls.append({"display_name": display_name,
+                           "identity_id": identity_id,
+                           "reason": reason,
+                           "greet_text": greet_text})
+        return self.status
+
+
 def _client(mode: str, engine=None) -> InProcessICClient:
     client = InProcessICClient("s1", perception_mode=mode)
     client.available = True
@@ -50,6 +60,24 @@ def test_voice_only_forwards_the_request():
     assert status == "deferred"
     assert engine.calls == [{"display_name": "小王", "identity_id": "u1",
                              "reason": "visitor"}]
+
+
+def test_voice_only_forwards_greet_text_when_supported():
+    engine = FakeEngineWithText()
+    client = _client("voice_only", engine)
+
+    status = client.request_greet(display_name="小王", greet_text="小王，欢迎光临。")
+
+    assert status == "accepted"
+    assert engine.calls[-1]["greet_text"] == "小王，欢迎光临。"
+
+
+def test_old_ic_without_greet_text_still_accepts_the_greet():
+    engine = FakeEngine()
+    client = _client("voice_only", engine)
+
+    assert client.request_greet(display_name="小王", greet_text="小王，欢迎光临。") == "accepted"
+    assert "greet_text" not in engine.calls[-1]
 
 
 def test_unavailable_or_old_ic_is_not_accepted():
