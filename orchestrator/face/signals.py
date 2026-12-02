@@ -60,7 +60,9 @@ class FaceObservation:
     # G1 每帧 state 快照（g1face 的 FrameStateBuilder 产物）。字段：
     # face_present_confidence / lip_speaking_confidence / track_id / dwell_ms /
     # bbox_area_ratio / identity_id / identity_confidence / display_name /
-    # identity_state / slot / state_seq / frame_index
+    # greet_text / identity_state / slot / state_seq / frame_index
+    # （``greet_text`` 由人脸服务给出，远端 provider 原样透传；本地 G1
+    #  provider 没有该字段时 IC 用固定兜底。）
     state: Optional[dict] = None
     #: 刷新计数（**仅诊断**：身份结果回来时可能不 +1，别拿它判有无新信息）。
     state_seq: int = -1

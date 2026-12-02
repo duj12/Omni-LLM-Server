@@ -1350,7 +1350,8 @@ def create_app(cfg: Settings):
           · ``deferred`` —— 正在播报 / 用户正在说，排队；约 10 秒没轮到就丢弃
           · ``ignored``  —— 模式不支持 / IC 不可用
 
-        话术复用既有的 15（通用）/ 16（带称呼），不新增编号。
+        欢迎语正文优先用请求里的 ``greet_text``；未带时回退当前人的
+        ``Person.greet_text``，仍为空则用 IC 的固定兜底。
         """
         body = {}
         try:
@@ -1385,6 +1386,7 @@ def create_app(cfg: Settings):
             display_name=body.get("display_name"),
             identity_id=body.get("identity_id"),
             reason=body.get("reason"),
+            greet_text=body.get("greet_text"),
         )
         if status == "ignored":
             return JSONResponse(

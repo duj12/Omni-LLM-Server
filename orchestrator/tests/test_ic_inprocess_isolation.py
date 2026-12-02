@@ -53,6 +53,18 @@ def test_agent_projection_normalizes_status_and_preserves_omitted_fields(clients
     assert client.engine.state.agent.session_end_pending is True
 
 
+def test_identity_greet_text_reaches_the_engine(clients):
+    client = clients("greet-text")
+    client.apply(
+        "apply_identity",
+        identity_id="u1",
+        identity_confidence="HIGH",
+        display_name="张三",
+        greet_text="张三，欢迎回来。",
+    )
+    assert client.engine.state.person.greet_text == "张三，欢迎回来。"
+
+
 def test_confidence_strings_support_real_policy_ticks(clients):
     client = clients("confidence")
     client.apply("apply_face", face_present_confidence="HIGH", bbox_area_ratio=0.12)

@@ -887,7 +887,8 @@
       "video": "D15.mkv",
       "modes": ["full", "face_voice", "voice_only"],
       "greet": {
-        "display_name": "小王"
+        "display_name": "小王",
+        "greet_text": "小王，欢迎光临。"
       },
       "status": "runnable",
       "expect": "陌生人通用欢迎 GREET",
@@ -905,15 +906,14 @@
       "sop": "D16 PERSONALIZED_GREETING",
       "video": "D16.mkv",
       "status": "runnable",
-      "expect": "已知用户个性化欢迎（prefer sop16）",
+      "expect": "触发 GREET 即通过；正文由人脸服务给出",
       "observations": [
         {
-          "kind": "has_greet",
-          "prefer_sop": "16"
+          "kind": "has_greet"
         }
       ],
       "source": "md#v1_new / D16",
-      "ic_gate": "personalized GREET"
+      "ic_gate": "GREET"
     },
     {
       "id": "v1-D17",
@@ -921,15 +921,14 @@
       "sop": "D17 SAFE_IDENTITY",
       "video": "D17.mkv",
       "status": "runnable",
-      "expect": "中置信欢迎不喊名（prefer sop17）",
+      "expect": "触发 GREET 即通过；正文由人脸服务给出",
       "observations": [
         {
-          "kind": "has_greet",
-          "prefer_sop": "17"
+          "kind": "has_greet"
         }
       ],
       "source": "md#v1_new / D17",
-      "ic_gate": "safe GREET"
+      "ic_gate": "GREET"
     },
     {
       "id": "v1-D18",
@@ -1869,15 +1868,14 @@
       "video": "s-f55048a6aeff-raw.mkv",
       "modes": ["face_voice"],
       "status": "runnable",
-      "expect": "身份中等置信时正常欢迎但不喊姓名",
+      "expect": "触发 GREET 即通过；正文由人脸服务给出",
       "observations": [
         {
-          "kind": "has_greet",
-          "prefer_sop": "17"
+          "kind": "has_greet"
         }
       ],
       "source": "md#agv / D17 / s-f55048a6aeff-raw.mkv (12-01)",
-      "ic_gate": "safe GREET (no name)"
+      "ic_gate": "GREET"
     }
   ]
 }

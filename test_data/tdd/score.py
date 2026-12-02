@@ -817,19 +817,11 @@ def check_has_end_or_session_close(obs: dict, events: list[dict], log: str, clip
 
 
 def check_has_greet(obs: dict, events: list[dict], log: str, clip: dict) -> tuple[bool, str]:
+    """欢迎语正文由人脸服务/外部请求给出；15/16/17 只看是否触发了 GREET。"""
     greets = [e for e in events if e.get("action") == "GREET"]
     if not greets:
         return False, "no GREET"
-    prefer = str(obs.get("prefer_sop") or "").strip()
-    if prefer:
-        greets = [e for e in greets if str(e.get("sop") or "") == prefer]
-        if not greets:
-            return False, f"no GREET sop={prefer}"
     greet = greets[0]
-    if prefer == "17":
-        name = str((greet.get("person") or {}).get("display_name") or "").strip()
-        if name and name in str(greet.get("text") or ""):
-            return False, f"safe GREET contains name {name!r}"
     return True, f"GREET sop={greet.get('sop')} @ {greet.get('t_ms')}"
 
 

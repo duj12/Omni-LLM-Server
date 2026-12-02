@@ -256,7 +256,8 @@ class InProcessICClient:
 
     def request_greet(self, *, display_name: Optional[str] = None,
                       identity_id: Optional[str] = None,
-                      reason: Optional[str] = None) -> str:
+                      reason: Optional[str] = None,
+                      greet_text: Optional[str] = None) -> str:
         """外部服务经编排请求一次欢迎。返回 accepted / deferred / ignored。
 
         只在纯语音可用；别的模式返回 ``ignored``（路由层再翻成
@@ -271,9 +272,13 @@ class InProcessICClient:
         fn = getattr(engine, "request_greet", None)
         if fn is None:
             return "ignored"
+        kwargs = {"display_name": display_name, "identity_id": identity_id,
+                  "reason": reason}
+        # 旧 IC 的 request_greet 没有 greet_text；不要把整次欢迎打掉。
+        if greet_text is not None and _signature_accepts(fn, ("greet_text",)):
+            kwargs["greet_text"] = greet_text
         try:
-            return str(fn(display_name=display_name, identity_id=identity_id,
-                          reason=reason))
+            return str(fn(**kwargs))
         except Exception as exc:  # noqa: BLE001
             logger.warning("[%s] 请求欢迎失败: %s: %s",
                            self.owner_key, type(exc).__name__, exc)
