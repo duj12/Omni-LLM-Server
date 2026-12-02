@@ -383,6 +383,66 @@ class OrchestratorSession:
         self.stats["lip_cut_fired"] = 0
         self.stats["lip_cut_shadow"] = 0
 
+        # ---- 唇动门控（ASR 上行：主说话人没在说 → 送静音）----------------
+        #
+        # 背景人声的根本问题是「不该被 ASR 看到」：在线 VAD 是 FireRed，
+        # 明确忽略 vad_energy/vad_snr（实测 -100→-30 背景段照样
+        # spk=HIGH ev=speech），段级能量门只抹文本、不动感知状态。
+        # 所以把「主说话人没在说」的音频在送 ASR 前换成静音。
+        # 三档见 asr/lip_gate.py；默认 off（其他部署行为不变）。
+        from .asr.lip_gate import LipAsrGate
+        self._lip_gate = LipAsrGate(
+            mode=str(config.get("asr_lip_gate") or "off"),
+            hold_ms=int(_lc("asr_lip_hold_ms", 1000)),
+            preroll_ms=int(_lc("asr_lip_preroll_ms", 600)),
+            stale_ms=int(_lc("asr_lip_stale_ms", 1500)),
+        )
+        if self._lip_gate.mode == "off":
+            self._lip_gate = None
+
+        # ---- 事件级唇动确认（ASR 段归属；与上面的音频门控互补）------------
+        #
+        # 音频始终真实、不缓冲；ASR 自己的 VAD 划段，唇动只回答「这一段
+        # 是不是主说话人说的」。未确认段的 partial/final/turnsense 不下发，
+        # tick 推给 IC 的 state 换成静音快照。默认 off（其他部署不变）。
+        # 统一旁路：off / voice_only（没有人脸）/ moving 是同一条路径。
+        from .asr.lip_confirm import LipConfirmGate
+        self._lip_confirm_mode = str(
+            config.get("lip_confirm") or "off").strip().lower()
+        self._lip_confirm: Optional[LipConfirmGate] = None
+        if self._lip_confirm_mode in ("shadow", "apply"):
+            self._lip_confirm = LipConfirmGate(
+                mode=self._lip_confirm_mode,
+                hold_ms=int(_lc("lip_confirm_hold_ms", 2500)),
+                final_hold_ms=int(_lc("lip_confirm_final_hold_ms", 800)),
+                grace_ms=int(_lc("lip_confirm_grace_ms", 600)),
+                tail_ms=int(_lc("lip_confirm_tail_ms", 1500)),
+                stale_ms=int(_lc("lip_confirm_stale_ms", 1500)),
+                lip_tail_ms=int(_lc("lip_confirm_lip_tail_ms", 1000)),
+                short_ms=int(_lc("lip_confirm_short_ms", 1200)),
+                short_grace_ms=int(_lc("lip_confirm_short_grace_ms", 2500)),
+                level_tol_db=float(_lc("lip_confirm_level_tol_db", 6.0)),
+                cold_dbfs=float(_lc("lip_confirm_cold_dbfs", -45.0)),
+                floor_margin_db=float(
+                    _lc("lip_confirm_floor_margin_db", 10.0)),
+                profile_n=int(_lc("lip_confirm_profile_n", 5)),
+                tag=self.session_id,
+            )
+        #: 暂挂中的 final（等迟到唇动 / 短句宽限）；放行或丢弃时清空。
+        self._asr_pending_final: Optional[Dict[str, Any]] = None
+        #: AGV 运动状态：true ⇒ 完全不依赖人脸（与 off 同义）。
+        self._agv_moving = False
+        _am = config.get("agv_motion")
+        if _am not in (None, "", False, 0):
+            _mv = bool(_am) if isinstance(_am, bool) else (
+                str(_am).strip().lower() not in ("", "0", "false", "off", "no"))
+            if _mv:
+                self._agv_moving = True
+                if self._lip_confirm is not None:
+                    self._lip_confirm.set_motion(True)
+                if self._lip_gate is not None:
+                    self._lip_gate.set_motion(True)
+
         # ---- AEC 感知（snr_db / noise.burst 的权威来源）------------------
         #
         # ASR 服务吃的是**降噪后**的音频，那里算出的 SNR 天然偏乐观、突发
@@ -403,8 +463,10 @@ class OrchestratorSession:
         self._perc_stuck_since: Optional[float] = None
         self._perc_done = 0
         self._perc_bad = 0
-        #: 自适应噪底（dBFS）与最近 2.5s 的 100ms 块电平，用于「静音窗剔除」。
-        #: 近端没语音的窗口 SNR 天然低，直接采纳会被 IC 当成「话被噪声盖住」。
+        #: 自适应噪底（dBFS）与最近 10s 的 100ms 块电平：既用于「静音窗
+        #: 剔除」（近端没语音的窗口 SNR 天然低），也用于事件门控的短句
+        #: 能量画像（final 到达时段内音频往往已 2~3s 旧）。
+        #: 直接采纳低 SNR 静音窗会被 IC 当成「话被噪声盖住」。
         self._perc_noise_floor_db: Optional[float] = None
         self._perc_rms: Deque[tuple] = deque()
         self._perc_log_key = None
@@ -422,6 +484,55 @@ class OrchestratorSession:
         self._erle_cur_mic = 0.0
         self._erle_cur_aec = 0.0
         self._erle_idle_since = 0.0    # 播放结束后的静默起点（用于收窗）
+
+    # ------------------------------------------------------------------ #
+    #  感知模式 / 运动信号（统一旁路的两个入口）
+    # ------------------------------------------------------------------ #
+
+    def bind_perception_mode(self) -> None:
+        """感知模式解析完成后调用一次（main.build_session）。
+
+        统一开关的落点：``voice_only`` 等没有脸的模式 ⇒ 与
+        ``ORCH_LIP_CONFIRM=off`` 逐项一致 —— 全部 ASR 结果直接下发。
+        即使共享 env 里误配了 ``apply`` 也不会生效。
+        """
+        from .perception import uses_face
+
+        if uses_face(self.perception_mode):
+            return
+        if self._lip_confirm is not None:
+            self._lip_confirm.disable(
+                f"perception_mode={self.perception_mode}")
+        if self._lip_gate is not None:
+            # 音频门控回滚路径同样旁路（运动时可能没有人脸）。
+            self._lip_gate.set_motion(True)
+        logger.info("[%s] 感知模式 %s 没有人脸 ⇒ 唇动确认旁路，"
+                    "全部 ASR 结果直接下发", self.session_id,
+                    self.perception_mode)
+
+    def set_agv_motion(self, moving: bool, source: str = "client") -> None:
+        """AGV 运动信号：``true`` ⇒ 完全不依赖人脸（与 off 同义）。
+
+        客户端在 ``set_motion`` / 每 5s 的 ``client_stats.moving`` 里给；
+        ``moving=false`` 时当前段保持已确认，**下一段**起重新要求唇动。
+        """
+        from .asr.lip_confirm import ACT_RELEASE
+
+        moving = bool(moving)
+        if moving == self._agv_moving:
+            return
+        self._agv_moving = moving
+        logger.info("[%s] AGV 运动状态 -> %s（来源=%s）：%s",
+                    self.session_id, "运动" if moving else "停止", source,
+                    "不依赖人脸，全部 ASR 结果直接下发" if moving
+                    else "恢复唇动确认")
+        if self._lip_confirm is not None:
+            act = self._lip_confirm.set_motion(moving)
+            if act == ACT_RELEASE:
+                self._emit_held_final("进入运动模式")
+        if self._lip_gate is not None:
+            self._lip_gate.set_motion(moving)
+        self._push_asr_state_if_changed()
 
     # ------------------------------------------------------------------ #
     #  浏览器侧输入
@@ -474,10 +585,12 @@ class OrchestratorSession:
 
         # 原始 mic 旁路：barge-in 检测用，零额外延迟
         self._raw_recent.append(float(np.sqrt(np.mean(x ** 2))))
-        # AEC 感知的「静音窗剔除」需要原始近端的逐块电平（见 _perc_step）。
+        # AEC 感知的「静音窗剔除」需要原始近端的逐块电平（见 _perc_step）；
+        # 事件唇动确认的**短句能量画像**也复用这条历史（见 asr/lip_confirm.py）。
+        # 所以只要 AEC 在场就记，不再要求感知模式非 off。
         # 必须在 aec.push 之前记：此时 samples_sent 正好是本块在 AEC
         # 时间轴上的**起点**，与后续查询窗口同轴。
-        if self.aec is not None and self.aec_perception_mode != "off":
+        if self.aec is not None:
             self._perc_note_mic(x)
 
         # 校准中：优先喂校准器（它要的是原始 mic，且需要连续采集）
@@ -644,8 +757,11 @@ class OrchestratorSession:
         # 无 AEC 时唇动吃上游 mic（浏览器原生 AEC 已消过回声）。
         self._feed_face_mono(seg)
         if self.asr is not None:
+            chunks = (self._lip_gate.process(seg)
+                      if self._lip_gate is not None else (seg,))
             try:
-                await self.asr.push(seg)
+                for c in chunks:
+                    await self.asr.push(c)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("ASR push 失败: %s", exc)
         if self.omni is not None:
@@ -1723,7 +1839,9 @@ class OrchestratorSession:
             self._perc_noise_floor_db = db
         else:
             self._perc_noise_floor_db = min(db, self._perc_noise_floor_db + 0.05)
-        while self._perc_rms and self._perc_rms[0][0] < t_end - 2500:
+        # 保留 10s：2pass-offline 到达时段内音频往往已 2~3s 旧，2.5s 会
+        # 把要查的电平裁掉（短句能量画像用）。
+        while self._perc_rms and self._perc_rms[0][0] < t_end - 10000:
             self._perc_rms.popleft()
 
     def _perc_window_rms(self, start_ms: int, end_ms: int) -> Optional[float]:
@@ -1792,23 +1910,7 @@ class OrchestratorSession:
         """
         if self.asr is None:
             return
-        from .asr.client import (
-            extract_turnsense, parse_confidence, parse_final,
-        )
-        from .downstream.interface import (
-            AsrFinal, AsrPartial, AsrTurnSense,
-        )
-        from .protocol import AsrDisplay
-
-        def _post_turnsense(ts: dict) -> None:
-            self.post_downstream(AsrTurnSense(
-                t=self.clock.now(),
-                label=ts["label"] or "invalid",
-                probabilities=ts["probabilities"],
-                segment_start_ms=ts["segment_start_ms"],
-                segment_end_ms=ts["segment_end_ms"],
-                speech_duration_s=ts["speech_duration_s"],
-            ))
+        from .asr.client import extract_turnsense, parse_final
 
         def on_message(msg: dict) -> None:
             mode = str(msg.get("mode") or "")
@@ -1821,6 +1923,13 @@ class OrchestratorSession:
                 if not self._asr_seg_active:
                     self._asr_seg_active = True
                     self._lip_cut_gate.segment_started()
+                    if self._lip_confirm is not None:
+                        _sid, _pa = self._lip_confirm.on_segment_start(
+                            self.clock.now(), time.monotonic())
+                        if _pa == "release":
+                            self._emit_held_final("新段开始前确认")
+                        elif _pa == "drop":
+                            self._drop_held_final("新段开始前到期")
             elif mode == "2pass-offline" or msg.get("is_final"):
                 if self._asr_seg_active:
                     self._asr_seg_active = False
@@ -1852,8 +1961,8 @@ class OrchestratorSession:
 
             if mode == "turnsense":
                 ts = extract_turnsense(msg)
-                if ts is not None:
-                    _post_turnsense(ts)
+                if ts is not None and not self._asr_masked():
+                    self._post_turnsense(ts)
                 return
 
             if mode == "2pass-online":
@@ -1867,81 +1976,209 @@ class OrchestratorSession:
                 # 那恰恰是「用户在出声但没识别出来」的信号，state 里能看出来。
                 # 早先这里有 `if delta:` 守卫，把这类帧整条丢了。
                 self._asr_online_text += delta
-                # 用户在说话 ⇒ 心跳让位给断句点触发（见 `_desc_loop`）。
-                # 空文本帧也算：那是"在出声但没识别出来"，同样不是静默。
-                self._last_speech_at = time.monotonic()
-                # 描述链路的第二条点火路径（IC 直判 ANSWER、没有 GREET 时）。
-                # 挂**部分结果**是关键 —— 到 2pass-offline 才点火就来不及了。
-                self._start_desc_on_asr(self._asr_online_text)
-                self.post_downstream(AsrPartial(
-                    t=self.clock.now(), text=self._asr_online_text,
-                    confidence=parse_confidence(msg),
-                    segment_id=self.asr.partials,
-                    state=st,
-                ))
-                self._send_display(AsrDisplay(
-                    phase="partial", text=self._asr_online_text,
-                    t_ms=int(self.clock.seconds() * 1000),
-                    state=st,
-                ))
+                # 未确认段：文本照常累积，但**不下发** partial / 描述点火 /
+                # 心跳刷新 —— 背景人声不能影响 IC 与描述链路。
+                # 空文本帧也要下发（那是"在出声但没识别出来"的信号）。
+                if not self._asr_masked():
+                    self._emit_asr_partial(msg, st, force=True)
                 return
 
             # 2pass-offline（最终结果）。⚠️ turnsense 也可能**嵌在这条消息里**
             # （流结束的收尾帧走这条路径，没有独立的 mode=turnsense 消息）——
             # 早先只认独立消息，漏掉了它。
-            embedded_ts = extract_turnsense(msg)
-            if embedded_ts is not None:
-                _post_turnsense(embedded_ts)
-
-            # 断句点也是一次语音活动 —— 心跳从这一刻起重新计时（下面那次
-            # 断句触发的描述结束时会再推一次 `_desc_last_done_at`）。
-            self._last_speech_at = time.monotonic()
             fin = parse_final(msg)
             t0 = self.asr.ms_to_sample(fin["start_ms"])
             t1 = self.asr.ms_to_sample(fin["end_ms"])
             if t1 <= t0:
                 t1 = max(t0 + 1, self.clock.now())
-            self.post_downstream(AsrFinal(
-                t0=t0, t1=t1, text=fin["text"],
-                confidence=fin["confidence"],
-                tokens=fin["tokens"],
-                token_times_ms=fin["token_times"],
-                is_final=fin["is_final"],
-                asr_index=fin["index"],
-                state=st,
-            ))
-            # 兜底：万一这段**一个部分结果都没有**（低置信度被服务端整段
-            # 过滤），上面的部分结果路径就没点着火。此时至少把链路启起来，
-            # 让**后续**几句有描述可发 —— 本句的 VLM 已经来不及，认了。
-            self._start_desc_on_asr(fin["text"])
-            # ---- 断句点触发（主路径）----
-            # `2pass-offline` 到达 = VAD 关掉了一个语音段。这里立刻发一次
-            # 增量描述，**不等待**（它服务的是下一轮，见 `_on_vad_segment_end`）。
-            # ⚠️ 放在 `_start_desc_on_asr` **之后**：首句那一次是"点火"，
-            #    不该在同一拍再补一条增量。
-            # ⚠️ 只有**说出字**的段才算一次话轮：纯噪音段关掉也要 decode，
-            #    在嘈杂环境里会白白烧算力，而它没有任何 `on_answer` 可服务。
-            if fin["text"] and fin["text"].strip():
-                self._on_vad_segment_end()
-            # 最终结果到达：用它覆盖流式累积文本，并**清空缓冲**为下一段
-            # 做准备（服务端也是这么做的：text_print_2pass_online = ""）
-            self._asr_online_text = ""
-            if fin["text"]:
-                self._send_display(AsrDisplay(
-                    phase="final", text=fin["text"],
-                    t_ms=int(self.clock.seconds() * 1000),
-                    state=st,
-                ))
-                # ---- ASR 断句触发（turn_trigger="asr"）----
-                # OmniLLM 一直在以 force_listen 累积视听上下文（"边听边看"），
-                # 这里补一个触发 push 让它开口。视觉上下文是**连续流入**的，
-                # 所以回复能带上截止到此刻的画面理解。
-                if (self.omni is not None
-                        and getattr(self.omni, "turn_trigger", "") == "asr"):
-                    self._trigger_omni(fin["text"])
+
+            # ---- 事件级唇动确认：这一段是不是主说话人说的？----
+            # 能量证据同步取自觉察好的原始 mic 电平历史（零网络开销）。
+            verdict = None
+            if self._lip_confirm is not None:
+                level = None
+                if self.aec is not None:
+                    # ±200ms：100ms 块与 ASR 的段边界不同步，留一块对齐余量。
+                    level = {
+                        "peak_db": self._perc_window_rms(
+                            t0 * 1000 // SR - 200, t1 * 1000 // SR + 200),
+                        "floor_db": self._perc_noise_floor_db,
+                    }
+                verdict = self._lip_confirm.on_final(
+                    t0, t1, time.monotonic(), level=level)
+            if verdict is not None and verdict.action == "hold":
+                # 暂挂：文本先清空，下一段从零累积；放行/丢弃由 tick 决定。
+                self._asr_pending_final = {
+                    "fin": fin, "t0": t0, "t1": t1, "st": st,
+                    "embedded_ts": extract_turnsense(msg),
+                }
+                self._asr_online_text = ""
+                return
+            if verdict is not None and verdict.action == "ignore":
+                # 重复 offline（cut_segment 等的补发）：不重复下发。
+                self._asr_online_text = ""
+                return
+            embedded_ts = extract_turnsense(msg)
+            if embedded_ts is not None:
+                self._post_turnsense(embedded_ts)
+            if verdict is not None and verdict.shadow_drop:
+                logger.info(
+                    "[%s] 事件门控(shadow)：本应丢弃段 [%.2f,%.2f]s "
+                    "dur=%dms peak=%s 用户电平=%s 噪底=%s text=%r",
+                    self.session_id, t0 / SR, t1 / SR, verdict.dur_ms,
+                    "-" if verdict.peak_db is None
+                    else f"{verdict.peak_db:.1f}",
+                    "-" if verdict.user_level_db is None
+                    else f"{verdict.user_level_db:.1f}",
+                    "-" if verdict.floor_db is None
+                    else f"{verdict.floor_db:.1f}",
+                    fin["text"][:40])
+            self._emit_asr_final(fin, t0, t1, st)
 
         # 接收循环（阻塞直到 is_final 或连接关闭）
         await self.asr.recv_loop(on_message)
+
+    # ------------------------------------------------------------------ #
+    #  ASR 下发（事件唇动确认共用）
+    # ------------------------------------------------------------------ #
+
+    def _asr_masked(self) -> bool:
+        """当前是否应压住 ASR 事件（只有 apply 且段未确认时为真）。"""
+        return (self._lip_confirm is not None
+                and self._lip_confirm.enforcing_mask())
+
+    def _post_turnsense(self, ts: dict) -> None:
+        from .downstream.interface import AsrTurnSense
+        self.post_downstream(AsrTurnSense(
+            t=self.clock.now(),
+            label=ts["label"] or "invalid",
+            probabilities=ts["probabilities"],
+            segment_start_ms=ts["segment_start_ms"],
+            segment_end_ms=ts["segment_end_ms"],
+            speech_duration_s=ts["speech_duration_s"],
+        ))
+
+    def _emit_asr_partial(self, msg: Optional[dict], st, *,
+                          force: bool = False) -> None:
+        """下发当前累积的 partial（含描述点火与 UI 字幕）。
+
+        ``force=True`` 用于 2pass-online 的**空文本帧**：它是「在出声但没
+        识别出来」的信号，必须下发；段中确认后的补发只在有文本时发。
+        """
+        if self.asr is None:
+            return
+        if not force and not self._asr_online_text:
+            return
+        from .asr.client import parse_confidence
+        from .downstream.interface import AsrPartial
+        from .protocol import AsrDisplay
+        # 用户在说话 ⇒ 心跳让位给断句点触发（见 `_desc_loop`）。
+        self._last_speech_at = time.monotonic()
+        self._start_desc_on_asr(self._asr_online_text)
+        self.post_downstream(AsrPartial(
+            t=self.clock.now(), text=self._asr_online_text,
+            confidence=parse_confidence(msg) if msg else None,
+            segment_id=self.asr.partials,
+            state=st,
+        ))
+        self._send_display(AsrDisplay(
+            phase="partial", text=self._asr_online_text,
+            t_ms=int(self.clock.seconds() * 1000),
+            state=st,
+        ))
+
+    def _emit_asr_final(self, fin: dict, t0: int, t1: int, st) -> None:
+        """真正把一段 final 推给下游（未确认段永远不会走到这里）。"""
+        from .downstream.interface import AsrFinal
+        from .protocol import AsrDisplay
+        # 断句点也是一次语音活动 —— 心跳从这一刻起重新计时（下面那次
+        # 断句触发的描述结束时会再推一次 `_desc_last_done_at`）。
+        self._last_speech_at = time.monotonic()
+        self.post_downstream(AsrFinal(
+            t0=t0, t1=t1, text=fin["text"],
+            confidence=fin["confidence"],
+            tokens=fin["tokens"],
+            token_times_ms=fin["token_times"],
+            is_final=fin["is_final"],
+            # 服务端消息顶层的原始 index（per-VAD 段号）；IC 用它推导话轮身份。
+            asr_index=fin["index"],
+            state=st,
+        ))
+        # 兜底：万一这段**一个部分结果都没有**（低置信度被服务端整段
+        # 过滤），上面的部分结果路径就没点着火。此时至少把链路启起来，
+        # 让**后续**几句有描述可发 —— 本句的 VLM 已经来不及，认了。
+        self._start_desc_on_asr(fin["text"])
+        # ---- 断句点触发（主路径）----
+        # `2pass-offline` 到达 = VAD 关掉了一个语音段。这里立刻发一次
+        # 增量描述，**不等待**（它服务的是下一轮，见 `_on_vad_segment_end`）。
+        # ⚠️ 放在 `_start_desc_on_asr` **之后**：首句那一次是"点火"，
+        #    不该在同一拍再补一条增量。
+        # ⚠️ 只有**说出字**的段才算一次话轮：纯噪音段关掉也要 decode，
+        #    在嘈杂环境里会白白烧算力，而它没有任何 `on_answer` 可服务。
+        if fin["text"] and fin["text"].strip():
+            self._on_vad_segment_end()
+        # 最终结果到达：用它覆盖流式累积文本，并**清空缓冲**为下一段
+        # 做准备（服务端也是这么做的：text_print_2pass_online = ""）
+        self._asr_online_text = ""
+        if fin["text"]:
+            self._send_display(AsrDisplay(
+                phase="final", text=fin["text"],
+                t_ms=int(self.clock.seconds() * 1000),
+                state=st,
+            ))
+            # ---- ASR 断句触发（turn_trigger="asr"）----
+            # OmniLLM 一直在以 force_listen 累积视听上下文（"边听边看"），
+            # 这里补一个触发 push 让它开口。视觉上下文是**连续流入**的，
+            # 所以回复能带上截止到此刻的画面理解。
+            if (self.omni is not None
+                    and getattr(self.omni, "turn_trigger", "") == "asr"):
+                self._trigger_omni(fin["text"])
+
+    def _emit_held_final(self, reason: str) -> None:
+        """放行暂挂 final（宽限内唇动确认 / 失败开放 / 运动 / 会话收尾）。"""
+        p = self._asr_pending_final
+        if p is None:
+            return
+        self._asr_pending_final = None
+        logger.info("[%s] 事件门控：放行暂挂 final（%s）[%.2f,%.2f]s text=%r",
+                    self.session_id, reason, p["t0"] / SR, p["t1"] / SR,
+                    (p["fin"].get("text") or "")[:40])
+        if p.get("embedded_ts") is not None:
+            self._post_turnsense(p["embedded_ts"])
+        self._emit_asr_final(p["fin"], p["t0"], p["t1"], p["st"])
+        self._push_asr_state_if_changed()
+
+    def _drop_held_final(self, reason: str) -> None:
+        """丢弃暂挂 final（宽限到期仍未确认）—— 背景段不下发。"""
+        p = self._asr_pending_final
+        if p is None:
+            return
+        self._asr_pending_final = None
+        logger.info("[%s] 事件门控：丢弃暂挂 final（%s）[%.2f,%.2f]s text=%r",
+                    self.session_id, reason, p["t0"] / SR, p["t1"] / SR,
+                    (p["fin"].get("text") or "")[:40])
+        self._push_asr_state_if_changed()
+
+    @staticmethod
+    def _silent_asr_snapshot() -> Dict[str, Any]:
+        """未确认段的「静音快照」：键集与 ASR 过期态一致，值全空。"""
+        return {
+            "user_speaking_confidence": "NONE",
+            "barge_in_confidence": "NONE",
+            "transcript": "",
+            "asr_confidence": "NONE",
+            "turn_complete_confidence": "NONE",
+            "asr_index": 0,
+            "language": None,
+            "language_prob": None,
+            "language_switch": None,
+            "emotion": None,
+            "emotion_prob": None,
+            "speech_event": None,
+            "noise": None,
+            "overlap": None,
+            "snr_db": None,
+        }
 
     def _trigger_omni(self, text: str) -> None:
         """按 ASR 文本触发一次 OmniLLM 回复（异步，不阻塞 ASR 回调）。"""
@@ -2621,6 +2858,30 @@ class OrchestratorSession:
                 # 在人脸信号循环里跑（25Hz，带 ev.t 采样轴时刻），不另起任务。
                 if self._lip_cut_gate.step(ev.t, ev.valid, ev.speaking):
                     await self._fire_lip_cut(ev)
+                # 唇动门控（ASR 上行）：记录最新「主说话人是否在说」。
+                if self._lip_gate is not None:
+                    self._lip_gate.observe(ev.valid, ev.speaking)
+                # 事件级唇动确认：主说话人一开口，未确认段立刻解除屏蔽；
+                # 暂挂的 final 在宽限内被迟到唇动确认也能当场放行。
+                if self._lip_confirm is not None:
+                    from .asr.lip_confirm import (
+                        ACT_CONFIRMED_ACTIVE, ACT_CONFIRMED_PENDING,
+                    )
+                    _act = self._lip_confirm.observe(
+                        ev.t, ev.valid, ev.speaking,
+                        wall=time.monotonic())
+                    if _act == ACT_CONFIRMED_ACTIVE:
+                        if self._lip_confirm.release_pending():
+                            self._emit_held_final("段中确认时一并放行暂挂")
+                        if self._asr_online_text:
+                            self._emit_asr_partial(
+                                None, self.asr.state.to_dict()
+                                if self.asr is not None else None)
+                        self._push_asr_state_if_changed()
+                    elif _act == ACT_CONFIRMED_PENDING:
+                        if self._lip_confirm.release_pending():
+                            self._emit_held_final("宽限内唇动确认")
+                        self._push_asr_state_if_changed()
                 # G1 每帧 state 快照（≈208ms 一次）。挂在观测上随 face.state
                 # 一起发 —— 前端不必为它单开一条通道。
                 if ev.state is not None:
@@ -2810,8 +3071,14 @@ class OrchestratorSession:
             except asyncio.TimeoutError:
                 continue
             if self.asr is not None:
+                # 唇动门控只作用于 ASR 上行：主说话人没在说时送静音，
+                # 音频时钟与采样数严格守恒（见 asr/lip_gate.py）。
+                # OmniLLM 不收门控影响 —— 它另有自己的上下文。
+                chunks = (self._lip_gate.process(seg)
+                          if self._lip_gate is not None else (seg,))
                 try:
-                    await self.asr.push(seg)
+                    for c in chunks:
+                        await self.asr.push(c)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("ASR push 失败: %s", exc)
             if self.omni is not None:
@@ -2905,7 +3172,18 @@ class OrchestratorSession:
             #    这与 `_check_audio_watchdog` 是**同一类坑**：那个也不能挂在
             #    `_periodic_diag`（由 on_audio 调用，收不到音频时自己就不跑）。
             if self.asr is not None:
-                self.asr.expire_if_idle()
+                if self._lip_confirm is not None:
+                    from .asr.lip_confirm import ACT_DROP, ACT_RELEASE
+                    act = self._lip_confirm.poll(time.monotonic())
+                    if act == ACT_RELEASE:
+                        self._emit_held_final("宽限内确认")
+                    elif act == ACT_DROP:
+                        self._drop_held_final("宽限到期")
+                # 暂挂期间冻结两拍清空：状态快照要跟最终判定一起落地，
+                # 否则用户段 final 放行时 `完`/`信` 已被清成 NONE。
+                if not (self._lip_confirm is not None
+                        and self._lip_confirm.has_pending()):
+                    self.asr.expire_if_idle()
                 self._push_asr_state_if_changed()
             self.post_downstream(Tick(t=self.clock.now()))
 
@@ -2925,38 +3203,44 @@ class OrchestratorSession:
         if self.asr is None:
             return
         cur = self.asr.state.to_dict()
-        # ---- AEC 感知覆盖（只动 snr_db / noise.burst）----
-        #
-        # 合并进 ASR 快照而**不发独立事件**：IC 的 `apply_asr` 对感知字段有
-        # 旁路闸门（`aux_ok = turn_complete ≥ MEDIUM`），独立事件在「用户
-        # 没说完」时会被静默吞掉，而感知是连续产生的。合进快照后语义正确：
-        # 与 turn 同一次落地、`content_changed` 清空逻辑照常生效，下游
-        # `_asr_perception_kwargs` 一行不用改。
-        asr_snr = cur.get("snr_db")
-        perc = self._perc_values()
-        if perc is not None:
-            if self.aec_perception_mode == "apply":
-                if perc["snr_db"] is not None:
-                    cur["snr_db"] = round(perc["snr_db"], 1)
-                nz = dict(cur.get("noise") or {})
-                burst = dict(nz.get("burst") or {})
-                burst["detected"] = perc["burst"]
-                if perc["burst"]:
-                    if perc["burst_type"]:
-                        burst["type"] = perc["burst_type"]
-                    if perc["burst_prob"] is not None:
-                        burst["prob"] = perc["burst_prob"]
-                else:
-                    # 没突发时把**上一段的**类型/概率一起清掉，否则下游
-                    # 会读到「detected=false 但 type=pop」的自相矛盾组合。
-                    burst.pop("type", None)
-                    burst.pop("prob", None)
-                nz["burst"] = burst
-                cur["noise"] = nz
-                # ⚠️ floor_dbfs / overlap / 语种情绪事件**不覆盖**：
-                #    AEC 的 floor_dbfs 是逐窗瞬时电平（不是全局噪声底），
-                #    其余几项 AEC 根本不产出 —— 保留 ASR 的原值。
-            self._log_aec_perception(asr_snr, perc)
+        if self._asr_masked():
+            # ---- 未确认段：推「静音快照」，IC 只看到静音 ----
+            # 保留 14 个键（与 ASR 过期态同形），说/抢/信/完 = NONE、
+            # transcript 空、感知字段全 None。AEC 感知覆盖一并跳过。
+            cur = self._silent_asr_snapshot()
+        else:
+            # ---- AEC 感知覆盖（只动 snr_db / noise.burst）----
+            #
+            # 合并进 ASR 快照而**不发独立事件**：IC 的 `apply_asr` 对感知
+            # 字段有旁路闸门（`aux_ok = turn_complete ≥ MEDIUM`），独立事件
+            # 在「用户没说完」时会被静默吞掉，而感知是连续产生的。合进
+            # 快照后语义正确：与 turn 同一次落地、`content_changed` 清空
+            # 逻辑照常生效，下游 `_asr_perception_kwargs` 一行不用改。
+            asr_snr = cur.get("snr_db")
+            perc = self._perc_values()
+            if perc is not None:
+                if self.aec_perception_mode == "apply":
+                    if perc["snr_db"] is not None:
+                        cur["snr_db"] = round(perc["snr_db"], 1)
+                    nz = dict(cur.get("noise") or {})
+                    burst = dict(nz.get("burst") or {})
+                    burst["detected"] = perc["burst"]
+                    if perc["burst"]:
+                        if perc["burst_type"]:
+                            burst["type"] = perc["burst_type"]
+                        if perc["burst_prob"] is not None:
+                            burst["prob"] = perc["burst_prob"]
+                    else:
+                        # 没突发时把**上一段的**类型/概率一起清掉，否则
+                        # 下游会读到「detected=false 但 type=pop」的矛盾组合。
+                        burst.pop("type", None)
+                        burst.pop("prob", None)
+                    nz["burst"] = burst
+                    cur["noise"] = nz
+                    # ⚠️ floor_dbfs / overlap / 语种情绪事件**不覆盖**：
+                    #    AEC 的 floor_dbfs 是逐窗瞬时电平（不是全局噪声底），
+                    #    其余几项 AEC 根本不产出 —— 保留 ASR 的原值。
+                self._log_aec_perception(asr_snr, perc)
         if cur == self._last_asr_pushed:
             return
         self._last_asr_pushed = cur
@@ -3194,6 +3478,13 @@ class OrchestratorSession:
             self._finish_raw_record()
         except Exception as exc:  # noqa: BLE001
             logger.warning("原始视频收尾失败: %s", exc)
+        # 事件门控：暂挂的 final 在收尾时按失败开放直接放行 ——
+        # 不能把用户最后一句丢在门里。
+        if self._asr_pending_final is not None:
+            try:
+                self._emit_held_final("会话收尾")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("收尾放行暂挂 final 失败: %s", exc)
         if self.downstream is not None:
             try:
                 await self.downstream.on_session_end(reason)
@@ -3271,4 +3562,8 @@ class OrchestratorSession:
             if peak < 1e-6 and lo is not None and t > lo:
                 lines.append("    ⚠️ 参考轨近期为静音 —— AEC 的 farend 是零，"
                              "回声不会被消除")
+        if self._lip_gate is not None:
+            lines.append(f"  {self._lip_gate.summary()}")
+        if self._lip_confirm is not None:
+            lines.append(f"  {self._lip_confirm.summary()}")
         return "\n".join(lines)
