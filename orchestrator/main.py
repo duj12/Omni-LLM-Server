@@ -249,6 +249,9 @@ async def build_session(sid: str, cfg: Settings, send_to_client,
     elif _perception_source != "default":
         logger.info("[%s] 感知模式: %s（来源 %s）",
                     sid, sess.perception_mode, _perception_source)
+    # 统一开关的生效点：voice_only 等没有脸的模式 ⇒ 唇动确认旁路，
+    # 与 ORCH_LIP_CONFIRM=off 逐项一致（全部 ASR 结果直接下发）。
+    sess.bind_perception_mode()
     # 采集端以模式为唯一依据：环境变量要开、模式里没有的，一律不装并告警。
     from orchestrator.perception import (
         describe_enabled,
@@ -1053,6 +1056,15 @@ async def dispatch(sess: OrchestratorSession, msg: dict) -> None:
             sess.session_id, rtf, rate, gaps, lag, sent, skipped, tick,
             " [仅音频]" if only else "", buf / 1024.0, seen,
             sess.clock.seconds())
+        # 运动状态随采集健康度一起自愈（每 5s 一条）：客户端漏发
+        # set_motion 时，这里能在一拍内把卡住的 true/false 纠正回来。
+        mv = msg.get("moving")
+        if mv is not None:
+            sess.set_agv_motion(
+                mv if isinstance(mv, bool)
+                else str(mv).strip().lower()
+                not in ("", "0", "false", "off", "no"),
+                source="client_stats")
     elif t == "playback":
         # ⚠️ `sample_offset` 必须传下去 —— 它是前端报的「**实际播出**了
         # 多少采样」，是参考轨唯一可靠的观测值。早先这里漏传，服务端只能
@@ -1071,6 +1083,17 @@ async def dispatch(sess: OrchestratorSession, msg: dict) -> None:
         sess.set_aec_mode(str(msg.get("mode") or "browser"))
     elif t == "set_delay":
         sess.set_delay_ms(float(msg.get("delay_ms") or 0))
+    elif t == "set_motion":
+        # AGV 运动信号：true ⇒ 完全不依赖人脸（与 voice_only / off 同义）。
+        mv = msg.get("moving")
+        if mv is None:
+            logger.debug("set_motion 缺 moving 字段：%r", msg)
+        else:
+            sess.set_agv_motion(
+                mv if isinstance(mv, bool)
+                else str(mv).strip().lower()
+                not in ("", "0", "false", "off", "no"),
+                source="client")
     elif t == "session.stop":
         # 客户端要求停止：先 drain 再 close（drain 会等 ASR 最终结果）。
         # 注意不能在 dispatch 里 await 太久 —— 主接收循环还等着收后续消息。
