@@ -34,7 +34,13 @@ from orchestrator.downstream.interface import Cancel  # noqa: E402
 # 所有注解都延迟成字符串，FastAPI 在**模块全局命名空间**里解析它们。
 # 放在函数内 import 会导致 ``NameError: name 'WebSocket' is not defined``。
 
-from orchestrator.config import Settings, resolve_perception_mode  # noqa: E402
+from orchestrator.config import (  # noqa: E402
+    Settings,
+    resolve_perception_mode,
+    resolve_terminal_kind,
+    terminal_allows_mode,
+    terminal_default_mode,
+)
 from orchestrator.protocol import (  # noqa: E402
     AudioChunk,
     ErrorMsg,
@@ -216,9 +222,27 @@ async def build_session(sid: str, cfg: Settings, send_to_client,
     """
     sess = OrchestratorSession(sid, config=vars(cfg))
     sess.send_to_client = send_to_client
-    # 感知模式：终端在 session.start 里声明，环境变量优先。
+    # 终端形态：终端在 session.start 里声明，环境变量优先。
+    sess.terminal_kind, _terminal_source = resolve_terminal_kind(
+        cfg.terminal_kind, hello)
+    if _terminal_source == "env-overrides-caps":
+        logger.warning("[%s] 终端形态以环境变量为准: %s（客户端声明被覆盖）",
+                       sid, sess.terminal_kind)
+    elif _terminal_source != "default":
+        logger.info("[%s] 终端形态: %s（来源 %s）",
+                    sid, sess.terminal_kind, _terminal_source)
+    # 感知模式：终端在 session.start 里声明，环境变量优先；都没声明时
+    # 用终端形态的默认值（大屏 full / AGV face_voice / 桌面小屏 voice_only）。
     sess.perception_mode, _perception_source = resolve_perception_mode(
-        cfg.perception_mode, hello)
+        cfg.perception_mode, hello, sess.terminal_kind)
+    # 终端形态声明它没有的能力时，以终端为准回落并告警 —— 无摄像头
+    # 的终端不能声明人脸/视觉模式。
+    if not terminal_allows_mode(sess.terminal_kind, sess.perception_mode):
+        fallback = terminal_default_mode(sess.terminal_kind)
+        logger.warning(
+            "[%s] 终端 %s 不能声明感知模式 %s —— 回落 %s",
+            sid, sess.terminal_kind, sess.perception_mode, fallback)
+        sess.perception_mode = fallback
     if _perception_source == "env-overrides-caps":
         logger.warning("[%s] 感知模式以环境变量为准: %s（客户端声明被覆盖）",
                        sid, sess.perception_mode)
@@ -508,7 +532,8 @@ async def build_session(sid: str, cfg: Settings, send_to_client,
                 omni_state=cfg.omni_state_head,
                 state_conf_in_text=cfg.omni_state_conf_in_text,
                 state_slots=cfg.omni_state_slots,
-                perception_mode=sess.perception_mode)
+                perception_mode=sess.perception_mode,
+                terminal_kind=sess.terminal_kind)
             # ⚠️ 建连接**必须在这里**（不是 on_session_start）—— 连不上要
             #    立刻决定降级，而不是等会话跑起来才发现没有回复来源。
             if ic_ds.ic.connect():
@@ -870,7 +895,9 @@ async def handle_client(ws, cfg: Settings) -> None:
         await send_to_client(SessionReady(session_id=sid, defaults=_defaults,
                                           face_pcm8=bool(cfg.face_pcm8),
                                           want_pcm8=_want_pcm8,
-                                          perception_mode=sess.perception_mode))
+                                          perception_mode=sess.perception_mode,
+                                          terminal_kind=sess.terminal_kind,
+                                          activity=sess.activity))
 
         # ---- 后台任务 ----
         # 注意：不用 create_task(name=...)，那是 Python 3.8+ 的 API
@@ -1392,6 +1419,144 @@ def create_app(cfg: Settings):
                     body.get("display_name") or "未带称呼")
         return {"ok": True, "status": status, "session_id": sess.session_id,
                 "perception_mode": sess.perception_mode}
+
+    @app.post("/v1/ic/activity")
+    async def ic_activity(request: Request):
+        """**外部服务声明 AGV 当前活动**（停驻 / 导航）。
+
+        导航期 IC 把生效规则集降级为纯语音；活动只由外部再次声明、会话结束
+        或重置改变，不随时间自动回落。只有 AGV 终端支持这个活动。
+        """
+        body = {}
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            pass
+        sess = _find_session(request)
+        if sess is None:
+            return JSONResponse(
+                status_code=404,
+                content={"ok": False, "error": "找不到活跃会话"
+                         "（请在 X-Session-Id 头或 ?session_id= 里指明）"})
+        from orchestrator.interaction.inprocess import activity_supported
+
+        if not activity_supported(sess.terminal_kind):
+            return JSONResponse(
+                status_code=409,
+                content={"ok": False, "reason": "terminal_unsupported",
+                         "terminal_kind": sess.terminal_kind,
+                         "error": f"终端 {sess.terminal_kind} 不支持导航活动",
+                         "session_id": sess.session_id})
+        ic = getattr(getattr(sess, "interaction", None), "ic", None)
+        if ic is None:
+            return JSONResponse(
+                status_code=503,
+                content={"ok": False, "reason": "ic_unavailable",
+                         "error": "本会话没有 IC（降级为直通模式）",
+                         "session_id": sess.session_id})
+        try:
+            value = ic.apply_activity(body.get("activity"))
+        except ValueError as exc:
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "reason": "bad_activity",
+                         "error": str(exc), "session_id": sess.session_id})
+        if value is None:
+            return JSONResponse(
+                status_code=503,
+                content={"ok": False, "reason": "ic_unavailable",
+                         "error": "IC 不接受活动声明（未连接或版本过旧）",
+                         "session_id": sess.session_id})
+        sess.activity = value
+        logger.info("[%s] 外部声明活动：%s", sess.session_id, value)
+        return {"ok": True, "activity": value, "session_id": sess.session_id}
+
+    @app.post("/v1/ic/end")
+    async def ic_end(request: Request):
+        """**外部服务请求结束 AGV 会话**。
+
+        IC 先播结束语（正在播报时强制打断），播完再 end_session 并通知
+        TTS 与 Agent。重复请求幂等：已结束的会话说 ``ignored``。
+        """
+        sess = _find_session(request)
+        if sess is None:
+            return JSONResponse(
+                status_code=404,
+                content={"ok": False, "status": "ignored",
+                         "error": "找不到活跃会话"
+                         "（请在 X-Session-Id 头或 ?session_id= 里指明）"})
+        from orchestrator.interaction.inprocess import end_supported
+
+        if not end_supported(sess.terminal_kind):
+            return JSONResponse(
+                status_code=409,
+                content={"ok": False, "status": "ignored",
+                         "reason": "terminal_unsupported",
+                         "terminal_kind": sess.terminal_kind,
+                         "error": f"终端 {sess.terminal_kind} 不支持外部结束",
+                         "session_id": sess.session_id})
+        ic = getattr(getattr(sess, "interaction", None), "ic", None)
+        if ic is None:
+            return JSONResponse(
+                status_code=503,
+                content={"ok": False, "status": "ignored",
+                         "reason": "ic_unavailable",
+                         "error": "本会话没有 IC（降级为直通模式）",
+                         "session_id": sess.session_id})
+        status = ic.request_external_end()
+        logger.info("[%s] 外部请求结束：%s", sess.session_id, status)
+        return {"ok": status != "ignored", "status": status,
+                "session_id": sess.session_id}
+
+    @app.post("/v1/ic/ask")
+    async def ic_ask(request: Request):
+        """**屏幕点选的问题**：`text` + `request_id`。
+
+        不走 ASR、不看人脸/口型；正在播报时先让路再回答。同一
+        ``request_id`` 只回答一次，重复点击返回 ``ignored``。
+        """
+        body = {}
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            pass
+        sess = _find_session(request)
+        if sess is None:
+            return JSONResponse(
+                status_code=404,
+                content={"ok": False, "status": "ignored",
+                         "error": "找不到活跃会话"
+                         "（请在 X-Session-Id 头或 ?session_id= 里指明）"})
+        from orchestrator.interaction.inprocess import ask_supported
+
+        if not ask_supported(sess.terminal_kind):
+            return JSONResponse(
+                status_code=409,
+                content={"ok": False, "status": "ignored",
+                         "reason": "terminal_unsupported",
+                         "terminal_kind": sess.terminal_kind,
+                         "error": f"终端 {sess.terminal_kind} 不支持点击提问",
+                         "session_id": sess.session_id})
+        ic = getattr(getattr(sess, "interaction", None), "ic", None)
+        if ic is None:
+            return JSONResponse(
+                status_code=503,
+                content={"ok": False, "status": "ignored",
+                         "reason": "ic_unavailable",
+                         "error": "本会话没有 IC（降级为直通模式）",
+                         "session_id": sess.session_id})
+        try:
+            status = ic.apply_ask(body.get("text"), body.get("request_id"))
+        except ValueError as exc:
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "status": "ignored",
+                         "reason": "bad_ask", "error": str(exc),
+                         "session_id": sess.session_id})
+        logger.info("[%s] 点击提问：%s（request_id=%s）",
+                    sess.session_id, status, body.get("request_id"))
+        return {"ok": status != "ignored", "status": status,
+                "session_id": sess.session_id}
 
     # ---- 软打断：暂停 / 续播 ------------------------------------------- #
     #

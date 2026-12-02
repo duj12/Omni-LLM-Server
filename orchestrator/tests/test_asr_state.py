@@ -267,12 +267,35 @@ def test_perception_switch():
     check(off["enable_perception"] is False, "显式关闭能下发 false")
 
 
+
+def test_asr_index():
+    """ASR 原始 index 随消息透传；段末与 信/完 同档保留一拍。"""
+    from orchestrator.asr.client import AsrStateTracker
+
+    print("\n[12] ASR 原始 index 透传与清零")
+    tr = AsrStateTracker()
+    m = online("今天")
+    m["index"] = 7
+    s = tr.update(m)
+    check(s.asr_index == 7, f"online 帧的 index 透传（实际 {s.asr_index}）")
+    check(s.to_dict().get("asr_index") == 7, "to_dict 带 asr_index")
+    f = offline("今天天气怎么样")
+    f["index"] = 7
+    s = tr.update(f)
+    check(s.asr_index == 7, "offline 帧沿用同一段号")
+    tr.expire_if_idle()
+    check(tr.state.asr_index == 7, "拍一保留 index（定稿决策要用）")
+    tr.expire_if_idle()
+    check(tr.state.asr_index == 0, "拍二清空 index")
+
+
 def main() -> int:
     test_passthrough()
     test_turn_clearing()
     test_reset()
     test_perception_passthrough()
     test_perception_switch()
+    test_asr_index()
     print("=" * 68)
     if _failures:
         print(f"FAILED: {len(_failures)} 项")

@@ -47,10 +47,20 @@ def test_runnable_set_keeps_a7_split_and_blocked_out():
     assert "v2-05-2" in ids
     # SOP04 只保留 04_1026.mkv 这一条。
     assert [cid for cid in ids if cid.startswith("v2-04-")] == ["v2-04-1"]
+    # SOP13/14/15 暂缓：等更完整的测试视频，blocked 不进计分。
+    for cid in ("v2-13-1", "v2-13-2", "v2-13-3", "v2-14", "v2-15"):
+        assert cid not in ids
     by_suite = {}
     for clip in runnable:
         by_suite[clip["suite"]] = by_suite.get(clip["suite"], 0) + 1
-    assert by_suite == {"v2": 30, "v1_new": 21, "supplement": 3}
+    assert by_suite == {"v2": 25, "v1_new": 21, "supplement": 4, "agv": 37}
+    assert "supp-0494" in ids
+    # AGV 停驻期 37 条参与回放；ADD1 / ADD2 不建 case。
+    # 2026-12-01 暂缓 4 条：ASR turn_complete 未达 HIGH，等 ASR 侧修复。
+    for cid in ("agv-11-5", "agv-ADD01-1", "agv-ADD01-4", "agv-16-1"):
+        assert cid not in ids
+    assert len([cid for cid in ids if cid.startswith("agv-")]) == 37
+    assert "agv-D17-1" in ids
 
 
 def test_asr_neighbor_names_aigc():
@@ -305,6 +315,51 @@ def test_answer_target_count_requires_both_repeats():
     assert score_clip(clip, two, "")["verdict"] == "PASS"
 
 
+def test_offscreen_clip_passes_only_with_no_answer_and_no_yield():
+    clip = {
+        "id": "supp-0494",
+        "observations": [{"kind": "no_answer_or_yield_events"}],
+    }
+    hold = {"t_ms": 8000, "action": "HOLD", "speech": {}, "session": {}, "probes": {}}
+    assert score_clip(clip, [hold], "")["verdict"] == "PASS"
+    # 空事件流不是绿色，是没跑起来。
+    assert score_clip(clip, [], "")["verdict"] == "INCONCLUSIVE"
+
+
+def test_offscreen_clip_fails_on_a_substantive_answer():
+    clip = {
+        "id": "supp-0494",
+        "observations": [{"kind": "no_answer_or_yield_events"}],
+    }
+    event = _answer(19200, "为什么2026年的appec会议选择在深圳举行？", reply=True)
+    assert score_clip(clip, [event], "")["verdict"] == "FAIL"
+
+
+def test_offscreen_clip_fails_on_a_yield_that_interrupts_the_greet():
+    clip = {
+        "id": "supp-0494",
+        "observations": [{"kind": "no_answer_or_yield_events"}],
+    }
+    assert score_clip(clip, [_yield(8000, "你好", "true_interrupt")], "")["verdict"] == "FAIL"
+
+
+def test_offscreen_checker_is_stricter_than_the_non_subject_aside_checker():
+    """画外音提问的 expects_reply 也是 true，旧 checker 会放过它。"""
+    clip = {
+        "id": "supp-0494",
+        "observations": [
+            {"kind": "no_answer_non_subject_aside"},
+            {"kind": "no_answer_or_yield_events"},
+        ],
+    }
+    event = _answer(19200, "为什么2026年的appec会议选择在深圳举行？", reply=True)
+    result = score_clip(clip, [event], "")
+    assert result["verdict"] == "FAIL"
+    by_kind = {r["kind"]: r["ok"] for r in result["observations"]}
+    assert by_kind["no_answer_non_subject_aside"] is True
+    assert by_kind["no_answer_or_yield_events"] is False
+
+
 def test_tts_answers_played_rejects_start_cancel():
     clip = {
         "id": "supp-9554",
@@ -396,3 +451,88 @@ def test_ic_event_record_preserves_the_turn_block():
 def test_cases_roundtrip_version():
     raw = json.loads(CASES.read_text(encoding="utf-8"))
     assert raw["version"] == 2
+
+
+def test_has_yield_or_answer_accepts_either_evidence():
+    clip = {"id": "a07", "observations": [{"kind": "has_yield_or_answer"}]}
+    assert score_clip(clip, [_answer(1000, "好我知道了")], "")["verdict"] == "PASS"
+    assert score_clip(
+        clip, [_yield(1000, "停，我不想听了", "true_interrupt")], "")["verdict"] == "PASS"
+    held = {"t_ms": 1000, "action": "HOLD", "speech": {}, "probes": {}, "session": {}}
+    assert score_clip(clip, [held], "")["verdict"] == "FAIL"
+
+
+def test_answer_after_wait_requires_a_wait_before_the_target():
+    clip = {
+        "id": "a06",
+        "observations": [{"kind": "answer_after_wait", "pattern": "会议室"}],
+    }
+    wait = {
+        "t_ms": 1000, "action": "WAIT", "sop": "06",
+        "speech": {}, "probes": {}, "session": {},
+    }
+    target = _answer(2000, "带我去会议室")
+    assert score_clip(clip, [wait, target], "")["verdict"] == "PASS"
+    assert score_clip(
+        clip, [_answer(500, "带我去会议室"), wait, target], "")["verdict"] == "FAIL"
+    assert score_clip(clip, [target], "")["verdict"] == "FAIL"
+    assert score_clip(clip, [wait, _answer(2000, "哼哼")], "")["verdict"] == "FAIL"
+
+
+def test_subject_answer_gate_rejects_asides_and_yield():
+    clip = {
+        "id": "add01",
+        "observations": [{"kind": "answer_subject_ignore_asides", "pattern": "介绍.*公司"}],
+    }
+    subject = _answer(2000, "给我介绍一下你们公司吧", reply=True)
+    aside = _answer(500, "旁边人说今天天气不错", reply=False)
+    assert score_clip(clip, [subject], "")["verdict"] == "PASS"
+    assert score_clip(clip, [aside], "")["verdict"] == "FAIL"
+    assert score_clip(
+        clip, [subject, _yield(1500, "旁边人插话", "true_interrupt")], "")["verdict"] == "FAIL"
+
+
+def test_subject_answer_gate_allows_overlap_only_when_requested():
+    events = [
+        {"t_ms": 1000, "action": "HOLD",
+         "speech": {"overlap_detected": True}, "probes": {}, "session": {}},
+        _yield(1500, "旁边人插话", "true_interrupt"),
+    ]
+    allowed = {
+        "id": "add01-overlap",
+        "observations": [{
+            "kind": "answer_subject_ignore_asides",
+            "pattern": "介绍.*公司",
+            "allow_overlap_pass": True,
+        }],
+    }
+    strict = {
+        "id": "add01-strict",
+        "observations": [{
+            "kind": "answer_subject_ignore_asides",
+            "pattern": "介绍.*公司",
+        }],
+    }
+    assert score_clip(allowed, events, "")["verdict"] == "PASS"
+    assert score_clip(strict, events, "")["verdict"] == "FAIL"
+
+
+def _greet(t_ms: int, sop: str, text: str, name: str = "") -> dict:
+    return {
+        "t_ms": t_ms, "action": "GREET", "sop": sop, "text": text,
+        "person": {"display_name": name or None},
+        "speech": {}, "probes": {}, "session": {},
+    }
+
+
+def test_safe_greet_prefers_sop17_and_omits_the_name():
+    clip = {
+        "id": "d17",
+        "observations": [{"kind": "has_greet", "prefer_sop": "17"}],
+    }
+    safe = _greet(2000, "17", "您好，欢迎光临，有什么可以帮您？", "金涵")
+    assert score_clip(clip, [safe], "")["verdict"] == "PASS"
+    personalized = _greet(2000, "16", "金涵，您好，欢迎回来。", "金涵")
+    assert score_clip(clip, [personalized], "")["verdict"] == "FAIL"
+    leaked = _greet(2000, "17", "金涵，您好，欢迎光临。", "金涵")
+    assert score_clip(clip, [leaked], "")["verdict"] == "FAIL"

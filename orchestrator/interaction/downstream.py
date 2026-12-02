@@ -96,6 +96,20 @@ _ASR_EMOTION_TTL_S = 8.0
 _STATE_FALLBACK_S = 2.5
 
 
+def _ic_asr_index_kwargs(ic: Any, asr_index: Any) -> Dict[str, Any]:
+    """IC 的 `apply_asr(asr_index=...)`，旧版本/无 index 时不发。
+
+    只透传 ASR 原始 per-VAD ``index``；IC 自己推导话轮身份。0 = 上游没给，
+    省掉让 IC 保持现有状态。
+    """
+    try:
+        value = int(asr_index or 0)
+    except (TypeError, ValueError):
+        value = 0
+    if value <= 0 or not ic.supports("apply_asr", "asr_index"):
+        return {}
+    return {"asr_index": value}
+
 def _asr_perception_kwargs(st: Dict[str, Any]) -> Dict[str, Any]:
     """把 `AsrState.to_dict()` 的感知字段拆成 IC `apply_asr` 的 kwargs。
 
@@ -158,7 +172,8 @@ class InteractionDownstream:
                  omni_state: bool = False,
                  state_conf_in_text: bool = True,
                  state_slots: str = "",
-                 perception_mode: str = "full") -> None:
+                 perception_mode: str = "full",
+                 terminal_kind: str = "large_screen") -> None:
         self._desc_enabled = bool(omni_describe)
         #: state head 是否在跑（`ORCH_STATE_HEAD`）。**只影响发布节奏**：
         #: 开 ⇒ 视觉快照由 `OmniState` 那一侧统一发布，文本描述只更新
@@ -223,6 +238,8 @@ class InteractionDownstream:
         if (ic_mode or "inprocess").strip().lower() != "inprocess":
             raise ValueError("InteractionCore is an in-process algorithm; ORCH_IC_MODE=grpc is retired")
         self.ic_mode = "inprocess"
+        #: 本会话当前活动（停驻 / 导航）。IC 重置会清掉，会话开始时重新断言。
+        self._activity = "idle"
         self.session_id = session_id
         self._events = queue.SimpleQueue()
         self._feedback = {}
@@ -242,7 +259,8 @@ class InteractionDownstream:
             session_id,
             on_agent_event=lambda event: self._events.put(("action", event)),
             on_expression_event=lambda event: self._events.put(("expression", event)),
-            perception_mode=perception_mode)
+            perception_mode=perception_mode,
+            terminal_kind=terminal_kind)
         self.agent = self._make_agent()
         #: `(action_type, sop, text)` 回调 —— 给 UI/日志用（可选）
         self._on_action = on_action
@@ -275,25 +293,47 @@ class InteractionDownstream:
     # ------------------------------------------------------------------ #
 
     def describe(self) -> Dict[str, Any]:
+        terminal_kind = getattr(self.ic, "terminal_kind", "large_screen")
+        # AGV 本期没有 VLM：配置即使打开了 Omni，也不能对外声明这项能力。
+        omni_supported = str(terminal_kind) != "agv"
+        capabilities = [
+            "asr.final", "asr.partial", "asr.turnsense",
+            "face.state", "face.identity", "face.lip", "face.wake",
+            "playback", "tick",
+            # 只有真开了才声明 —— 这行是"本路会话会不会产 Describe"
+            # 的唯一可观测点（105 靠它判影子实例起对了没）
+        ]
+        if omni_supported and self._desc_enabled:
+            capabilities.append("omni.describe")
+        if omni_supported and self._state_enabled:
+            capabilities.append("omni.state")
         return {
             "name": "InteractionDownstream",
             "ic": self.ic.target,
             "agent": self.agent.target,
-            "capabilities": [
-                "asr.final", "asr.partial", "asr.turnsense",
-                "face.state", "face.identity", "face.lip", "face.wake",
-                "playback", "tick",
-                # 只有真开了才声明 —— 这行是"本路会话会不会产 Describe"
-                # 的唯一可观测点（105 靠它判影子实例起对了没）
-                *(["omni.describe"] if self._desc_enabled else []),
-                *(["omni.state"] if self._state_enabled else []),
-            ],
+            "capabilities": capabilities,
             #: 描述模式 / Agent 载荷形态的生效值。**同一份代码 105/106 共用**，
             #: 日志里没有这一行就没法判"我这台到底开没开"（106 的默认值即
             #: 关 —— 见 config 的说明）。
-            "omni_describe": self._desc_enabled,
-            "omni_state": self._state_enabled,
+            "omni_describe": self._desc_enabled and omni_supported,
+            "omni_state": self._state_enabled and omni_supported,
+            "terminal_kind": terminal_kind,
         }
+
+    def apply_ask(self, text, request_id) -> str:
+        """屏幕点击提问：转给 IC，由 IC 决定让路与回答。"""
+        return self.ic.apply_ask(text, request_id)
+
+    def request_external_end(self) -> str:
+        """外部服务请求结束：转给 IC，由 IC 组织结束语并收尾。"""
+        return self.ic.request_external_end()
+
+    def apply_activity(self, activity):
+        """外部声明当前活动并转给 IC；编排侧记住它以便会话重置后重放。"""
+        value = self.ic.apply_activity(activity)
+        if value is not None:
+            self._activity = value
+        return value
 
     async def on_session_start(self, ctx) -> List[DownstreamAction]:
         """会话启动。
@@ -316,6 +356,9 @@ class InteractionDownstream:
         #    ⚠️ 用 `reset_session`（**不通知** agent/TTS），不是 `end_session`
         #       —— 后者是"用户主动结束"用的。
         self.ic.reset_session()
+        # 重置把活动清回停驻；编排侧记住的活动在这里重新断言。
+        if self._activity != "idle":
+            self.ic.apply_activity(self._activity)
         # ⚠️ VLM 缓存与 `_prev_atype` 都必须**随新会话清掉**：
         #   · 描述属于**上一个人/上一个场景**，新会话的首个 GREET 全量描述
         #     还没到之前，留着旧的比空着更糟（Agent 会照着一个不属于眼前
@@ -624,6 +667,9 @@ class InteractionDownstream:
                 turn_complete_confidence=_conf(st.get("turn_complete_confidence")),
             )
             asr_kwargs.update(self._asr_perception_kwargs(st))
+            asr_kwargs.update(
+                _ic_asr_index_kwargs(self.ic, st.get("asr_index"))
+            )
             self.ic.apply("apply_asr", **asr_kwargs)
             self._note_asr_emotion(st)
 
@@ -662,6 +708,8 @@ class InteractionDownstream:
                 # 有文本 = 真正的识别结果：转写与档位一起写
                 kwargs["transcript"] = text
                 kwargs["asr_confidence"] = _conf(st.get("asr_confidence"))
+                # 只透传原始 VAD index；话轮身份由 IC 推导。
+                kwargs.update(_ic_asr_index_kwargs(self.ic, ev.asr_index))
             else:
                 # 空文本 = 收尾帧：**整条都不写**，让 IC 保留上一次的结果。
                 # 连档位也不能写 —— 空帧的 asr_confidence 是 NONE，写进去会把

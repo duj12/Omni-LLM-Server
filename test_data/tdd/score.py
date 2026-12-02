@@ -611,6 +611,79 @@ def check_has_answer_after_yield(obs: dict, events: list[dict], log: str, clip: 
     return False, "no ANSWER after YIELD"
 
 
+def check_has_yield_or_answer(obs: dict, events: list[dict], log: str, clip: dict) -> tuple[bool, str]:
+    ok, detail = check_has_yield(obs, events, log, clip)
+    if ok:
+        return ok, detail
+    answers = _answers(events)
+    if answers:
+        return True, f"ANSWER x{len(answers)}"
+    return False, "no YIELD and no ANSWER"
+
+
+def check_answer_after_wait(obs: dict, events: list[dict], log: str, clip: dict) -> tuple[bool, str]:
+    """Wait once before answering the target; never answer the target before the wait."""
+    pattern = str(obs.get("pattern") or "")
+    waits = [
+        int(event.get("t_ms") or 0)
+        for event in events
+        if event.get("action") == "WAIT" and str(event.get("sop") or "") == "06"
+    ]
+    if not waits:
+        return False, "no WAIT sop=06"
+
+    def target(event: dict) -> bool:
+        return not pattern or transcript_matches_pattern(_transcript(event), pattern)
+
+    first_wait = min(waits)
+    early = [
+        (event.get("t_ms"), _transcript(event)[:40])
+        for event in _answers(events)
+        if int(event.get("t_ms") or 0) <= first_wait and target(event)
+    ]
+    if early:
+        return False, f"answered before WAIT: {early}"
+    later = [
+        event for event in _answers(events)
+        if int(event.get("t_ms") or 0) > first_wait and target(event)
+    ]
+    if later:
+        return True, f"target ANSWER after WAIT @ {later[0].get('t_ms')}"
+    return False, "no target ANSWER after WAIT"
+
+
+def check_answer_subject_ignore_asides(obs: dict, events: list[dict], log: str, clip: dict) -> tuple[bool, str]:
+    """Answer the subject, never answer or yield to an aside.
+
+    ``allow_overlap_pass`` keeps the SOP exception for a clip where an overlap
+    verdict is acceptable instead of a subject answer.
+    """
+    ok, detail = check_no_answer_non_subject_aside(obs, events, log, clip)
+    if not ok:
+        return ok, detail
+    if obs.get("allow_overlap_pass") and any(
+        bool((event.get("speech") or {}).get("overlap_detected"))
+        for event in events
+    ):
+        return True, "overlap detected; subject ANSWER not required"
+    bad_yields = []
+    for index, event in enumerate(events):
+        if event.get("action") != "YIELD" or _yield_in_greet(events, index):
+            continue
+        bad_yields.append((event.get("t_ms"), _transcript(event)[:40]))
+    if bad_yields:
+        return False, f"YIELD on aside {bad_yields}"
+
+    pattern = str(obs.get("pattern") or "")
+    targets = [
+        event for event in _answers(events)
+        if not pattern or transcript_matches_pattern(_transcript(event), pattern)
+    ]
+    if targets:
+        return True, f"subject ANSWER @ {targets[0].get('t_ms')}"
+    return False, "no subject ANSWER"
+
+
 def check_agent_filler_to_tts(obs: dict, events: list[dict], log: str, clip: dict) -> tuple[bool, str]:
     """垫话由 Agent 发给 TTS。InteractionCore 自己说出「我查一下」不算。
 
@@ -744,10 +817,20 @@ def check_has_end_or_session_close(obs: dict, events: list[dict], log: str, clip
 
 
 def check_has_greet(obs: dict, events: list[dict], log: str, clip: dict) -> tuple[bool, str]:
-    greets = [e.get("t_ms") for e in events if e.get("action") == "GREET"]
-    if greets:
-        return True, f"GREET @ {greets[0]}"
-    return False, "no GREET"
+    greets = [e for e in events if e.get("action") == "GREET"]
+    if not greets:
+        return False, "no GREET"
+    prefer = str(obs.get("prefer_sop") or "").strip()
+    if prefer:
+        greets = [e for e in greets if str(e.get("sop") or "") == prefer]
+        if not greets:
+            return False, f"no GREET sop={prefer}"
+    greet = greets[0]
+    if prefer == "17":
+        name = str((greet.get("person") or {}).get("display_name") or "").strip()
+        if name and name in str(greet.get("text") or ""):
+            return False, f"safe GREET contains name {name!r}"
+    return True, f"GREET sop={greet.get('sop')} @ {greet.get('t_ms')}"
 
 
 def check_has_greet_or_answer(obs: dict, events: list[dict], log: str, clip: dict) -> tuple[bool, str]:
@@ -852,6 +935,22 @@ def check_no_answer_non_subject_aside(obs: dict, events: list[dict], log: str, c
     return True, "no non-request aside ANSWER"
 
 
+def check_no_answer_or_yield_events(obs: dict, events: list[dict], log: str, clip: dict) -> tuple[bool, str]:
+    """画外音整段不能有 ANSWER，也不能有 YIELD。
+
+    主体全程没对着这句话动嘴，任何 ANSWER 都是把别人的话认成了主体；播报
+    中任何 YIELD 都是被画外音打断了。
+    """
+    bad = [
+        (e.get("t_ms"), e.get("action"), _transcript(e)[:40])
+        for e in events
+        if e.get("action") in ("ANSWER", "YIELD")
+    ]
+    if bad:
+        return False, f"ANSWER/YIELD in off-screen clip {bad}"
+    return True, "no ANSWER and no YIELD"
+
+
 CHECKS = {
     "utter_sop": check_utter_sop,
     "no_answer_before": check_no_answer_before,
@@ -872,7 +971,10 @@ CHECKS = {
     "no_answer_before_repair": check_no_answer_before_repair,
     "has_wait_or_deferred_answer": check_has_wait_or_deferred_answer,
     "has_yield": check_has_yield,
+    "has_yield_or_answer": check_has_yield_or_answer,
     "has_answer_after_yield": check_has_answer_after_yield,
+    "answer_after_wait": check_answer_after_wait,
+    "answer_subject_ignore_asides": check_answer_subject_ignore_asides,
     "has_insert_or_processing": check_agent_filler_to_tts,
     "agent_filler_to_tts": check_agent_filler_to_tts,
     "closing_end_by_ic": check_closing_end_by_ic,
@@ -885,6 +987,7 @@ CHECKS = {
     "answer_intro_magic_twice": check_answer_intro_magic_twice,
     "second_intro_barge_then_answer": check_second_intro_barge_then_answer,
     "no_answer_non_subject_aside": check_no_answer_non_subject_aside,
+    "no_answer_or_yield_events": check_no_answer_or_yield_events,
     "answer_intro_magic_once": check_answer_intro_magic_once,
 }
 

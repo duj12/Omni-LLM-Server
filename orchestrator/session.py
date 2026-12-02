@@ -63,6 +63,10 @@ class OrchestratorSession:
         self.config = config
         #: 感知模式（full / face_voice / voice_only），由 session.start 或环境变量决定。
         self.perception_mode: str = "full"
+        #: 终端形态（large_screen / agv / desktop_screen），由会话声明或环境变量决定。
+        self.terminal_kind: str = "large_screen"
+        #: 当前活动（idle / navigating），由外部控制接口声明。
+        self.activity: str = "idle"
         self.clock = SampleClock(SR)
         self.closed = False
         self.error: Optional[str] = None
@@ -2096,6 +2100,8 @@ class OrchestratorSession:
             tokens=fin["tokens"],
             token_times_ms=fin["token_times"],
             is_final=fin["is_final"],
+            # 服务端消息顶层的原始 index（per-VAD 段号）；IC 用它推导话轮身份。
+            asr_index=fin["index"],
             state=st,
         ))
         # 兜底：万一这段**一个部分结果都没有**（低置信度被服务端整段
@@ -2155,13 +2161,14 @@ class OrchestratorSession:
 
     @staticmethod
     def _silent_asr_snapshot() -> Dict[str, Any]:
-        """未确认段的「静音快照」：14 键保留，值全空（与 ASR 过期态同形）。"""
+        """未确认段的「静音快照」：键集与 ASR 过期态一致，值全空。"""
         return {
             "user_speaking_confidence": "NONE",
             "barge_in_confidence": "NONE",
             "transcript": "",
             "asr_confidence": "NONE",
             "turn_complete_confidence": "NONE",
+            "asr_index": 0,
             "language": None,
             "language_prob": None,
             "language_switch": None,

@@ -27,6 +27,29 @@ from orchestrator.perception import PERCEPTION_MODES  # noqa: E402
 from score import blocked_cases, load_cases, runnable_cases, score_paths  # noqa: E402
 
 
+def _suite_specs() -> dict[str, dict]:
+    """每个 suite 的声明（素材目录、终端形态等）。"""
+    doc = json.loads(CASES.read_text(encoding="utf-8"))
+    return {name: (spec or {}) for name, spec in (doc.get("suites") or {}).items()}
+
+
+SUITE_SPECS = _suite_specs()
+SUITE_MEDIA = {name: str(spec.get("media_dir") or "")
+               for name, spec in SUITE_SPECS.items()}
+
+
+def suite_terminal(clip: dict) -> str:
+    """本场扮演的终端形态；缺省大屏，AGV suite 声明 ``agv``。"""
+    spec = SUITE_SPECS.get(str(clip.get("suite") or "")) or {}
+    return str(spec.get("terminal_kind") or "large_screen")
+
+
+def video_path(clip: dict) -> Path:
+    """按 suite 声明的 ``media_dir`` 解析素材；素材按终端分目录存放。"""
+    media_dir = SUITE_MEDIA.get(str(clip.get("suite") or ""), "")
+    return ROOT / "test_data" / media_dir / (clip.get("video") or "")
+
+
 def log(msg: str) -> None:
     line = f"{time.strftime('%H:%M:%S')} {msg}"
     print(line, flush=True)
@@ -113,7 +136,7 @@ def replay(clip: dict, mode: str = DEFAULT_MODE) -> tuple[Path, Path, int]:
     rid = run_id(clip, mode)
     events = OUT / f"{rid}.events.jsonl"
     rlog = OUT / f"{rid}.replay.log"
-    video = ROOT / "test_data" / clip["video"]
+    video = video_path(clip)
     cmd = [
         PY, "-u", str(ROOT / "orchestrator_replay.py"),
         "--video", str(video),
@@ -122,6 +145,7 @@ def replay(clip: dict, mode: str = DEFAULT_MODE) -> tuple[Path, Path, int]:
         "--no-show", "--mute",
         "--face-size", "1280x720",
         "--perception-mode", mode,
+        "--terminal-kind", suite_terminal(clip),
         "--drain-s", "40",
         "--wait-reply-s", "20",
     ]
@@ -189,7 +213,7 @@ def main() -> int:
     fails = 0
     counts: dict[str, dict[str, int]] = {}
     for i, (clip, mode) in enumerate(runs, 1):
-        video = ROOT / "test_data" / (clip.get("video") or "")
+        video = video_path(clip)
         rid = run_id(clip, mode)
         log(f"RUN {i}/{len(runs)} {rid}")
         if not video.is_file():

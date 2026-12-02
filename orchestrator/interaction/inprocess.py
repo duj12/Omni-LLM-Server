@@ -30,6 +30,31 @@ def greet_supported(perception_mode: str) -> bool:
     return perception_mode in GREET_MODES
 
 
+#: 终端形态 → 控制接口能力。三个能力目前都只属于 AGV，但分别声明，
+#: 避免其中一项将来扩到别的终端时被迫跟着全部打开。
+_TERMINAL_CAPABILITIES = {
+    "agv": frozenset({"activity", "external_end", "touch_ask"}),
+}
+
+
+def _terminal_supports(terminal_kind: str, capability: str) -> bool:
+    return capability in _TERMINAL_CAPABILITIES.get(terminal_kind, ())
+
+
+def activity_supported(terminal_kind: str) -> bool:
+    return _terminal_supports(terminal_kind, "activity")
+
+
+def end_supported(terminal_kind: str) -> bool:
+    """外部结束只属于 AGV；大屏仍由用户话轮或宿主生命周期结束。"""
+    return _terminal_supports(terminal_kind, "external_end")
+
+
+def ask_supported(terminal_kind: str) -> bool:
+    """屏幕点击提问只属于 AGV。"""
+    return _terminal_supports(terminal_kind, "touch_ask")
+
+
 _CONF_FIELDS: dict[str, tuple[str, ...]] = {
     "apply_face": ("face_present_confidence",),
     "apply_lip": ("lip_speaking_confidence",),
@@ -65,9 +90,11 @@ class InProcessICClient:
                  on_agent_event: Callable[[dict], None] | None = None,
                  on_expression_event: Callable[[dict], None] | None = None,
                  thresholds: Any = None,
-                 perception_mode: str = "full"):
+                 perception_mode: str = "full",
+                 terminal_kind: str = "large_screen"):
         self.owner_key = session_id
         self.perception_mode = perception_mode
+        self.terminal_kind = terminal_kind
         self.target = "inprocess"
         self._on_agent_event = on_agent_event
         self._on_expression_event = on_expression_event
@@ -90,7 +117,8 @@ class InProcessICClient:
         if self._engine is not None:
             return self.available
         try:
-            from interaction.runtime import AgentSink, Engine, ExpressionSink
+            from interaction.factory import create_engine
+            from interaction.runtime import AgentSink, ExpressionSink
             agent_sink = (AgentSink(self._on_agent_event, session_id=self.owner_key)
                           if self._on_agent_event is not None else None)
             expression_sink = (ExpressionSink(self._on_expression_event, session_id=self.owner_key)
@@ -101,9 +129,11 @@ class InProcessICClient:
                 probe = DecisionProbe()
             self._decision_probe = probe
             self._agent_sink = agent_sink
-            self._engine = Engine(agent_sink=agent_sink, expression_sink=expression_sink,
-                                  thresholds=self._thresholds, decision_probe=probe,
-                                  perception=self.perception_mode)
+            self._engine = create_engine(
+                terminal=self.terminal_kind,
+                agent_sink=agent_sink, expression_sink=expression_sink,
+                thresholds=self._thresholds, decision_probe=probe,
+                perception=self.perception_mode)
             self.available = True
             self.error = None
             return True
@@ -248,6 +278,42 @@ class InProcessICClient:
             logger.warning("[%s] 请求欢迎失败: %s: %s",
                            self.owner_key, type(exc).__name__, exc)
             return "ignored"
+
+    def apply_ask(self, text, request_id) -> str:
+        """受理一次屏幕点击提问；IC 不可用或版本过旧返回 ``ignored``。
+
+        参数不合法时 IC 抛 ``ValueError``，路由层翻成 400。
+        """
+        engine = self._engine
+        if not self.available or engine is None:
+            return "ignored"
+        fn = getattr(engine, "apply_ask", None)
+        if fn is None:
+            return "ignored"
+        return str(fn(text, request_id))
+
+    def request_external_end(self) -> str:
+        """外部服务请求结束。IC 不可用或版本过旧返回 ``ignored``。"""
+        engine = self._engine
+        if not self.available or engine is None:
+            return "ignored"
+        fn = getattr(engine, "request_external_end", None)
+        if fn is None:
+            return "ignored"
+        return str(fn())
+
+    def apply_activity(self, activity):
+        """外部声明当前活动；IC 不可用或版本过旧返回 ``None``。
+
+        未知活动的 ``ValueError`` 不吞掉：路由层要把它翻成 400。
+        """
+        engine = self._engine
+        if not self.available or engine is None:
+            return None
+        fn = getattr(engine, "apply_activity", None)
+        if fn is None:
+            return None
+        return fn(activity)
 
     async def tick(self, dt_ms: int = 0):
         if not self.available:

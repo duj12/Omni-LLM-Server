@@ -474,6 +474,10 @@ class AsrState:
     transcript: str = ""
     asr_confidence: str = NONE
     turn_complete_confidence: str = NONE
+    #: 服务端消息顶层的原始 ``index``（per-VAD 段号）。一句话常被拆成多段，
+    #: 定稿到达时它可能已经跳到下一段；只作为 IC 的输入信号透传，不在这里
+    #: 推导话轮身份。0 = 服务端没给。
+    asr_index: int = 0
 
     # ---- 感知字段（2026-10-29 起透传，服务端 ``enable_perception=true``）----
     #
@@ -500,6 +504,7 @@ class AsrState:
             "transcript": self.transcript,
             "asr_confidence": self.asr_confidence,
             "turn_complete_confidence": self.turn_complete_confidence,
+            "asr_index": self.asr_index,
             # 感知字段原样带出（IC 只读它认识的键，多出来的键无害；
             # UI / 调试 / 后续消费方靠它们拿到服务端的感知结果）。
             "language": self.language,
@@ -584,6 +589,7 @@ class AsrStateTracker:
 
         st = msg.get("state")
         if isinstance(st, dict) and st:
+            index = int(msg.get("index") or 0)
             self._state = AsrState(
                 user_speaking_confidence=_tier(st.get("user_speaking_confidence")),
                 barge_in_confidence=_tier(st.get("barge_in_confidence")),
@@ -591,6 +597,7 @@ class AsrStateTracker:
                 asr_confidence=_tier(st.get("asr_confidence")),
                 turn_complete_confidence=_tier(
                     st.get("turn_complete_confidence")),
+                asr_index=index,
                 language=_opt_str(st.get("language")),
                 language_prob=_opt_float(st.get("language_prob")),
                 language_switch=_opt_bool(st.get("language_switch")),
@@ -630,6 +637,8 @@ class AsrStateTracker:
                 transcript=self._state.transcript,
                 asr_confidence=self._state.asr_confidence,
                 turn_complete_confidence=self._state.turn_complete_confidence,
+                # 原始段号与 信/完 同档保留一拍，供 IC 推导话轮身份。
+                asr_index=self._state.asr_index,
                 # 感知字段是**本轮结论**（描述刚说完的那一段），与 信/完
                 # 同档保留一拍；下一拍一起清空。
                 language=self._state.language,
@@ -707,6 +716,7 @@ def parse_final(msg: dict) -> dict:
         "token_times": token_times,
         "start_ms": int(msg.get("start_time", 0) or 0),
         "end_ms": int(msg.get("end_time", 0) or 0),
+        "index": int(msg.get("index", 0) or 0),
         "vad_segments": msg.get("vad_segments") or [],
         "is_final": bool(msg.get("is_final")),
     }
