@@ -48,6 +48,22 @@ True`，首帧连同 6 个逐项开关一起下发），所以线上 `state` 是
 **档位归一**：服务端下发什么就是什么，只有大小写与未知值做归一
 （`high` → `HIGH`，缺失/`null`/未知 → `NONE`）。客户端不推导档位。
 
+### 消息顶层的 `index` / `start_time` / `end_time`
+
+除 `state` 外，每条 `2pass-online` / `2pass-offline` 消息顶层还有：
+
+| 字段 | 含义 |
+|---|---|
+| `index` | 服务端当前 VAD 段号。**per-VAD，不是话轮身份**：一句话可能被拆成多段，`index` 会在句子中间变化。 |
+| `start_time` / `end_time` | 该段的起止毫秒（流起点为 0）。 |
+
+- 编排层把原始 `index` 作为 `apply_asr(asr_index=...)` 透传给 IC；IC 自己
+  推导话轮身份 `Speech.turn_index`（同一话轮内不变，换话轮才变）。
+- **不要在编排侧推导 turn-start，也不要把 `index` 直接当话轮身份。**
+- 契约与决策：`vendor/interactioncore/README.md` 的「宿主契约」、
+  `vendor/interactioncore/docs/adr/0002-turn-identity-from-asr-index.md`。
+- `state.transcript` 是本轮累计/定稿文本；`index` 只描述当前 VAD 段。
+
 ---
 
 ## 二、为什么还要在客户端清一次

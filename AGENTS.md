@@ -8,6 +8,29 @@ Issues live as markdown files under `.scratch/<feature>/`. See `docs/agents/issu
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
+### Testing
+
+Run the fast offline checks before replay; use the fast-loop → targeted → full-suite ladder in `docs/agents/testing.md`.
+
+### InteractionCore ownership (InteractionCore)
+
+InteractionCore is independent of the orchestration service
+(omni-llm-server / E2EMPServer). **Interaction logic belongs to IC; the host
+only supplies raw signals and executes actions.**
+
+- **Turn identity, subject attribution, thresholds, rule assembly and decision
+  sequencing must be owned and derived inside IC** — never pre-computed or
+  duplicated by the orchestrator (e.g. host-side `turn_index` derivation).
+- **The host may pass only raw protocol facts**: ASR transcript / index /
+  confidence / turn_complete, face / lip, playback, agent status, and the
+  explicit external activity / end / ask requests.
+- **If IC needs a derived value, derive it inside IC from those raw inputs.**
+  If a host must provide one, make it a documented protocol contract, not an
+  orchestration judgment.
+
+Host contract: `vendor/interactioncore/README.md` · decision:
+`vendor/interactioncore/docs/adr/0002-turn-identity-from-asr-index.md`.
+
 ### Interaction content discipline (InteractionCore)
 
 InteractionCore must not judge the meaning of speech or vision by matching
