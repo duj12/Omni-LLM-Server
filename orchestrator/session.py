@@ -335,6 +335,8 @@ class OrchestratorSession:
         self._paused_evt: Dict[str, asyncio.Event] = {}
         self.anchor_source = "none"      # ack | predicted | none
         self.anchor_delta_ms = 0.0
+        # 视频帧时刻是否已经退到宽松映射（每会话只记一次 INFO，避免刷屏）
+        self._ts_loose_logged = False
         # 播放提前量（前端起播预留的时间）—— 校准时要从中扣除
         _pd = config.get("playback_delay_ms")
         self.playback_delay_ms = int(200 if _pd is None else _pd)
@@ -352,6 +354,34 @@ class OrchestratorSession:
         #: 上次**推给 UI** 的 ASR 文字。UI 要保留最后一句字幕（不随内部
         #: `transcript` 归零而消失），直到下一句开始才被替换。
         self._last_asr_text = ""
+
+        # ---- 唇动切分（多模态「主说话人已停下」→ 强制 ASR 段收尾）----
+        #
+        # 纯 VAD 只管「能量停了多久」：说完一句、背景有人马上接话时会把
+        # 两句话合成一段（转写串话、turn_complete 打在错的地方）。8773 的
+        # joint-v1 speaking 是**主说话人**的音视频结论，用它补一刀。
+        # 三档：off（默认，行为不变）/ shadow（只记「本应切在何时」）/
+        # apply（真发 is_speaking=false）。规则与实测见 asr/lip_cut.py。
+        from .asr.lip_cut import LipCutGate
+        self._lip_cut_mode = str(
+            config.get("lip_cut") or "off").strip().lower()
+        if self._lip_cut_mode not in ("off", "shadow", "apply"):
+            self._lip_cut_mode = "off"
+        # ⚠️ 用「键缺失才兜底」而不是 `or`：显式的 0（=收到第一帧静音就切）
+        #    是合法配置，`or` 会把它变成默认值。
+        def _lc(key: str, default):
+            v = config.get(key)
+            return default if v is None else v
+        self._lip_cut_gate = LipCutGate(
+            arm_ms=int(_lc("lip_cut_arm_ms", 240)),
+            silence_ms=int(_lc("lip_cut_silence_ms", 40)),
+            cooldown_s=float(_lc("lip_cut_cooldown_ms", 800)) / 1000.0,
+        )
+        #: 当前 ASR 段是否活跃（收到过 2pass-online、尚未 offline）。
+        #: 段已经关了还发 is_speaking=false 会得到空 final，把状态清零。
+        self._asr_seg_active = False
+        self.stats["lip_cut_fired"] = 0
+        self.stats["lip_cut_shadow"] = 0
 
         # ---- AEC 感知（snr_db / noise.burst 的权威来源）------------------
         #
@@ -974,8 +1004,9 @@ class OrchestratorSession:
         锚点拟合（`record_anchor` / `ctx_to_sample`）换算到会话采样轴，
         精度是**采样级**的，不受音频块粒度影响。
 
-        锚点还没建立（会话刚开头的几十毫秒）时退回 `clock.now()` ——
-        此时音频也才刚开始，两者差别在 100ms 以内，可接受。
+        严格拟合不成形时先退**宽松映射**（标称斜率 + 偏移中位数，仍是采样
+        级粒度）；连锚点都没有（会话刚开头的几十毫秒、音频断流）才退回
+        `clock.now()` —— 此时音频也才刚开始，两者差别在 100ms 以内。
         """
         s = None
         if ctx_time > 0:
@@ -983,6 +1014,24 @@ class OrchestratorSession:
                 s = self.clock.ctx_to_sample(ctx_time, epoch)
             except Exception:  # noqa: BLE001
                 s = None
+            if s is None:
+                # ⚠️ **严格拟合被拒时不能退回 `clock.now()`**：它只由 100ms
+                #    的音频块推进，2~4 帧会拿到同一个时刻 —— 录制退化成
+                #    10fps，人脸线程的单调保护还会丢掉一半以上的帧。
+                #    AlsaServer 路径的 ctx 有几十 ms 网络抖动，残差门
+                #    永远过不了（`锚点=predicted, 残差=-1.0ms`），正是
+                #    这台 AGV 的症状。退回宽松映射：标称斜率 + 偏移中位数，
+                #    便宜且单调（见 `SampleClock.ctx_to_sample_loose`）。
+                try:
+                    s = self.clock.ctx_to_sample_loose(ctx_time, epoch)
+                except Exception:  # noqa: BLE001
+                    s = None
+                if s is not None and not self._ts_loose_logged:
+                    self._ts_loose_logged = True
+                    logger.info(
+                        "[%s] 视频帧时刻改用宽松映射（标称斜率+偏移中位数）—— "
+                        "ctx 严格拟合残差超门，否则会退化成 100ms 粒度",
+                        self.session_id)
         if s is None:
             s = self.clock.now()
         # ⚠️ **别让负数溜进去**：早于第一个锚点的 `ctx_time` 会被拟合直线
@@ -1763,6 +1812,19 @@ class OrchestratorSession:
 
         def on_message(msg: dict) -> None:
             mode = str(msg.get("mode") or "")
+            # ---- 唇动切分的「段活跃」跟踪 ----
+            # 只有段活跃时才允许切（段已关还发 false 会得到空 final，把刚
+            # 推出的高置信快照清掉）。切分之后服务端**不再补发 vad
+            # speech_start**（实测），所以不能靠 VAD 事件判断段是否活跃 ——
+            # 以 2pass-online 置位、2pass-offline / is_final 清零。
+            if mode == "2pass-online":
+                if not self._asr_seg_active:
+                    self._asr_seg_active = True
+                    self._lip_cut_gate.segment_started()
+            elif mode == "2pass-offline" or msg.get("is_final"):
+                if self._asr_seg_active:
+                    self._asr_seg_active = False
+                    self._lip_cut_gate.segment_closed()
             # state 由 AsrClient.recv_loop 在本回调之前归纳好，这里直接取。
             st = self.asr.state.to_dict() if self.asr else None
             # ⚠️ 「UI 上没有 ASR 文字」有两种完全不同的原因：服务端**没收到**
@@ -2555,6 +2617,10 @@ class OrchestratorSession:
                     "src_w": fs[0] if fs else None,
                     "src_h": fs[1] if fs else None,
                 }
+                # 唇动切分：多模态判定主说话人已停下 → 让 ASR 段收尾。
+                # 在人脸信号循环里跑（25Hz，带 ev.t 采样轴时刻），不另起任务。
+                if self._lip_cut_gate.step(ev.t, ev.valid, ev.speaking):
+                    await self._fire_lip_cut(ev)
                 # G1 每帧 state 快照（≈208ms 一次）。挂在观测上随 face.state
                 # 一起发 —— 前端不必为它单开一条通道。
                 if ev.state is not None:
@@ -2622,6 +2688,34 @@ class OrchestratorSession:
                                  or {}).get("track_id"),
                 }
                 self._push_face_display()
+
+    async def _fire_lip_cut(self, ev) -> None:
+        """执行一次唇动切分（或 shadow 只记日志）。
+
+        三档语义见 config.lip_cut。切分之后音频**继续送**，服务端从下一段
+        重新识别；``AsrClient`` 负责吞掉这次收尾的 is_final（不当作流结束），
+        并把服务端归零的时间轴加回切点偏移。
+        """
+        self._lip_cut_gate.fired()
+        self.stats["lip_cut_fired"] += 1
+        if self._lip_cut_mode == "shadow":
+            self.stats["lip_cut_shadow"] += 1
+            logger.info("[%s] 唇动切分(shadow)：t=%.2fs 主说话人已停下，"
+                        "本应在此刻收尾 ASR 段（未执行）",
+                        self.session_id, ev.t / SR)
+            return
+        if self.asr is None:
+            return
+        try:
+            ok = await self.asr.cut_segment()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[%s] 唇动切分发送失败（忽略）：%s",
+                           self.session_id, exc)
+            return
+        if ok:
+            logger.info("[%s] 唇动切分 → ASR is_speaking=false（t=%.2fs，"
+                        "本会话第 %d 次）", self.session_id, ev.t / SR,
+                        self.asr.cuts)
 
     def _notify_playback_active(self, active: bool) -> None:
         """告诉 InteractionCore「TTS 在不在出声」。
