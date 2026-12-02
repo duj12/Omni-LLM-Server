@@ -443,6 +443,56 @@ class Settings:
     #: 不能把用户语音一起堵死）。
     asr_lip_stale_ms: int = field(default_factory=lambda: int(os.environ.get(
         "ORCH_ASR_LIP_STALE_MS", "1500")))
+    #: **事件级唇动确认**（ASR VAD 段的「主说话人」归属判定）。
+    #:   ``off``    = 不看 lip_speaking，全部 ASR 结果原样下发（默认）；
+    #:   ``shadow`` = 只看不拦，按同一规则统计「本应丢弃」；
+    #:   ``apply``  = 停止状态且有人脸时，要求唇动确认后才下发。
+    #: 生效模式还会被``perception_mode``（voice_only 没有人脸）与运行期
+    #: ``moving`` 旁路；三者与 ``off`` 是同一条代码路径。
+    #: 设计与短句能量兜底见 ``orchestrator/asr/lip_confirm.py``。
+    lip_confirm: str = field(default_factory=lambda: os.environ.get(
+        "ORCH_LIP_CONFIRM", "off").strip().lower())
+    #: 段起点确认的前窗：首条 ``2pass-online`` 比真实 VAD 起点晚 ~1.7s，
+    #: 所以在「段开始时刻之前」这么久内的唇动都算证据。
+    lip_confirm_hold_ms: int = field(default_factory=lambda: int(os.environ.get(
+        "ORCH_LIP_CONFIRM_HOLD_MS", "2500")))
+    #: final 到达后用真实 t0/t1 复核：t0 之前这么久的唇动也算。
+    lip_confirm_final_hold_ms: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_LIP_CONFIRM_FINAL_HOLD_MS", "800")))
+    #: 未确认的长段 final 暂挂多久等迟到唇动。
+    lip_confirm_grace_ms: int = field(default_factory=lambda: int(os.environ.get(
+        "ORCH_LIP_CONFIRM_GRACE_MS", "600")))
+    #: 未确认 final 被丢弃后，继续屏蔽多久（防止下一句紧接的背景漏过去）。
+    lip_confirm_tail_ms: int = field(default_factory=lambda: int(os.environ.get(
+        "ORCH_LIP_CONFIRM_TAIL_MS", "1500")))
+    #: 人脸观测停摆超过多久 ⇒ 失败开放（全部放行）。
+    lip_confirm_stale_ms: int = field(default_factory=lambda: int(os.environ.get(
+        "ORCH_LIP_CONFIRM_STALE_MS", "1500")))
+    #: final 的 t1 之后这么久的唇动仍算本段证据（CAST-ASD 结论有延迟）。
+    lip_confirm_lip_tail_ms: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_LIP_CONFIRM_LIP_TAIL_MS", "1000")))
+    #: 短句阈值（毫秒）：不超过它且唇动未确认时，走能量画像兜底。
+    lip_confirm_short_ms: int = field(default_factory=lambda: int(os.environ.get(
+        "ORCH_LIP_CONFIRM_SHORT_MS", "1200")))
+    #: 能量模糊的短句暂挂多久等迟到唇动（比长段的 grace 长）。
+    lip_confirm_short_grace_ms: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_LIP_CONFIRM_SHORT_GRACE_MS", "2500")))
+    #: 短句峰值与「用户自己已确认电平」的允许偏差（dB）。
+    lip_confirm_level_tol_db: float = field(default_factory=lambda: float(
+        os.environ.get("ORCH_LIP_CONFIRM_LEVEL_TOL_DB", "6.0")))
+    #: 会话还没有画像时（第一句）的绝对门限（dBFS）。
+    lip_confirm_cold_dbfs: float = field(default_factory=lambda: float(
+        os.environ.get("ORCH_LIP_CONFIRM_COLD_DBFS", "-45.0")))
+    #: 短句峰值必须高于自适应噪底多少 dB 才允许能量确认。
+    lip_confirm_floor_margin_db: float = field(default_factory=lambda: float(
+        os.environ.get("ORCH_LIP_CONFIRM_FLOOR_MARGIN_DB", "10.0")))
+    #: 用户电平画像的滚动窗口（最近 N 个唇动确认段的中位数）。
+    lip_confirm_profile_n: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_LIP_CONFIRM_PROFILE_N", "5")))
+    #: AGV 运动信号（静态兜底）：``1`` = 会话初始即旁路；空 = 由客户端
+    #: ``set_motion`` / ``client_stats.moving`` 动态给。
+    agv_motion: str = field(default_factory=lambda: os.environ.get(
+        "ORCH_AGV_MOTION", "").strip())
     #: 录制时是否向客户端要 8 声道原始 PCM（存成 ``-raw8.flac``）。
     #:
     #: 与 ``face_pcm8`` 解耦：人脸要不要 PCM 是**算法**需求，转储要不要是

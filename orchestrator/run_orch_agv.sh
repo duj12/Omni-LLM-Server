@@ -98,10 +98,10 @@ export ORCH_LIP_CUT_COOLDOWN_MS="${ORCH_LIP_CUT_COOLDOWN_MS:-800}"
 # 在线 VAD 是 FireRed，明确忽略 vad_energy/vad_snr —— 实测把
 # vad_energy 从 -100 调到 -30，背景段照样 spk=HIGH ev=speech；只能在
 # 源头静音。失败开放 + 前导缓冲见 orchestrator/asr/lip_gate.py。
-#   off    = 关闭（完整回到老行为）
+#   off    = 关闭（默认；事件级门控上线后不再需要）
 #   shadow = 音频照发，只统计「本应静音」的时长（灰度观察）
-#   apply  = 真的送静音
-export ORCH_ASR_LIP_GATE="${ORCH_ASR_LIP_GATE:-apply}"
+#   apply  = 真的送静音（一键回滚路径，代码与 env 全部保留）
+export ORCH_ASR_LIP_GATE="${ORCH_ASR_LIP_GATE:-off}"
 export ORCH_ASR_LIP_HOLD_MS="${ORCH_ASR_LIP_HOLD_MS:-1000}"
 # 前导缓冲必须**大于唇动起说时延**。2026-12-02 用 s-261768/e1516 两场录制
 # 回放实测：CAST-ASD 对这段用户语音的「开始说话」晚了 ~3s（整句 3.2s，
@@ -109,6 +109,31 @@ export ORCH_ASR_LIP_HOLD_MS="${ORCH_ASR_LIP_HOLD_MS:-1000}"
 # 的？」；4s 前导能补回整句，且闭门期间的背景段不受影响（门不开就不补发）。
 export ORCH_ASR_LIP_PREROLL_MS="${ORCH_ASR_LIP_PREROLL_MS:-4000}"
 export ORCH_ASR_LIP_STALE_MS="${ORCH_ASR_LIP_STALE_MS:-1500}"
+
+# 事件级唇动确认（ASR VAD 段的「主说话人」归属）：
+#   音频始终真实、不缓冲；ASR 自己的 VAD 划段，唇动只回答「这一段是不是
+#   主说话人说的」。未确认段压住 partial/final/turnsense，tick 推给 IC 的
+#   state 换成静音快照。短句用「用户自己已确认过的电平」兜底。
+#   统一旁路：voice_only（没有人脸）/ moving（AGV 运动）与 off 同义 ——
+#   全部 ASR 结果直接下发。设计与参数见 orchestrator/asr/lip_confirm.py。
+#   off / shadow / apply（验证期默认 shadow，确认后改 apply）。
+export ORCH_LIP_CONFIRM="${ORCH_LIP_CONFIRM:-shadow}"
+export ORCH_LIP_CONFIRM_HOLD_MS="${ORCH_LIP_CONFIRM_HOLD_MS:-2500}"
+export ORCH_LIP_CONFIRM_FINAL_HOLD_MS="${ORCH_LIP_CONFIRM_FINAL_HOLD_MS:-800}"
+export ORCH_LIP_CONFIRM_GRACE_MS="${ORCH_LIP_CONFIRM_GRACE_MS:-600}"
+export ORCH_LIP_CONFIRM_TAIL_MS="${ORCH_LIP_CONFIRM_TAIL_MS:-1500}"
+export ORCH_LIP_CONFIRM_STALE_MS="${ORCH_LIP_CONFIRM_STALE_MS:-1500}"
+export ORCH_LIP_CONFIRM_LIP_TAIL_MS="${ORCH_LIP_CONFIRM_LIP_TAIL_MS:-1000}"
+# 短句能量画像（阈值先按实测值给，shadow 回放后用日志校准）
+export ORCH_LIP_CONFIRM_SHORT_MS="${ORCH_LIP_CONFIRM_SHORT_MS:-1200}"
+export ORCH_LIP_CONFIRM_SHORT_GRACE_MS="${ORCH_LIP_CONFIRM_SHORT_GRACE_MS:-2500}"
+export ORCH_LIP_CONFIRM_LEVEL_TOL_DB="${ORCH_LIP_CONFIRM_LEVEL_TOL_DB:-6.0}"
+export ORCH_LIP_CONFIRM_COLD_DBFS="${ORCH_LIP_CONFIRM_COLD_DBFS:--45.0}"
+export ORCH_LIP_CONFIRM_FLOOR_MARGIN_DB="${ORCH_LIP_CONFIRM_FLOOR_MARGIN_DB:-10.0}"
+export ORCH_LIP_CONFIRM_PROFILE_N="${ORCH_LIP_CONFIRM_PROFILE_N:-5}"
+# AGV 运动信号：1 = 会话初始即旁路（回放/没接信号时验证用）；
+# 空 = 由客户端 set_motion / client_stats.moving 动态给。
+export ORCH_AGV_MOTION="${ORCH_AGV_MOTION:-}"
 
 # 算法 AEC 的 D 必须按设备实测；250ms 只是占位，默认仍为浏览器 AEC。
 # AGV 设备首次接入后会自己测出 D 并写进下面的独立延迟记录文件。
@@ -216,6 +241,9 @@ echo "  Omni            = $ORCH_OMNI_URL" >&2
 echo "  人脸            = ${ORCH_FACE_SERVICE_URL:-本地 .so（仅单会话）}（音频 = $ORCH_FACE_AUDIO，回退 = $ORCH_FACE_AUDIO_FALLBACK）" >&2
 echo "  唇动切分        = $ORCH_LIP_CUT（武装 ${ORCH_LIP_CUT_ARM_MS}ms / 静音 ${ORCH_LIP_CUT_SILENCE_MS}ms / 冷却 ${ORCH_LIP_CUT_COOLDOWN_MS}ms）" >&2
 echo "  唇动门控(ASR)   = $ORCH_ASR_LIP_GATE（保持 ${ORCH_ASR_LIP_HOLD_MS}ms / 前导 ${ORCH_ASR_LIP_PREROLL_MS}ms / 过期 ${ORCH_ASR_LIP_STALE_MS}ms）" >&2
+echo "  事件唇动确认    = $ORCH_LIP_CONFIRM（起点前 ${ORCH_LIP_CONFIRM_HOLD_MS}ms / 段末前 ${ORCH_LIP_CONFIRM_FINAL_HOLD_MS}ms / 宽限 ${ORCH_LIP_CONFIRM_GRACE_MS}ms / 尾 ${ORCH_LIP_CONFIRM_TAIL_MS}ms / 过期 ${ORCH_LIP_CONFIRM_STALE_MS}ms）" >&2
+echo "  短句能量兜底    = 短句 ${ORCH_LIP_CONFIRM_SHORT_MS}ms / 宽限 ${ORCH_LIP_CONFIRM_SHORT_GRACE_MS}ms / 偏差 ${ORCH_LIP_CONFIRM_LEVEL_TOL_DB}dB / 冷启动 ${ORCH_LIP_CONFIRM_COLD_DBFS}dBFS" >&2
+echo "  AGV 运动信号    = ${ORCH_AGV_MOTION:-动态}（运动 = 同 voice_only 的旁路语义：不依赖人脸，全部 ASR 结果下发）" >&2
 echo "  python          = $PY" >&2
 echo "  音视频转储      = $ORCH_DUMP_AUDIO" >&2
 echo "  延迟记录        = $ORCH_DELAY_STORE" >&2

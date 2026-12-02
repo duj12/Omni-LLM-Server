@@ -84,6 +84,10 @@ class LipAsrGate:
         self._was_open = True
         self._last_log_ts = 0.0
 
+        #: 运行期「正在运动」旁路（AGV）：与 off 同义，全部音频放行。
+        #: 由 ``Session.set_agv_motion`` 设置；默认关，其他部署无影响。
+        self._motion = False
+
         # 统计（每场累计；周期日志与收尾日志用）
         self.stats = {
             "in_samples": 0,
@@ -110,7 +114,17 @@ class LipAsrGate:
         if valid and speaking:
             self._last_speak_ts = now
 
+    def set_motion(self, moving: bool) -> None:
+        """AGV 运动时可能没有人脸：强制开门（与 off 同义的旁路）。
+
+        只影响回滚用的音频门控；``process()`` 会在下一块音频时把缓冲里的
+        真实音频补发出去，采样守恒不变。
+        """
+        self._motion = bool(moving)
+
     def _is_open(self, now: float) -> bool:
+        if self._motion:
+            return True                       # 运动中不依赖人脸
         if not self._seen_obs or self._last_obs_ts is None:
             return True                       # 一条观测都没有：放行
         if now - self._last_obs_ts > self._stale_s:
