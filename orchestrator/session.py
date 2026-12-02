@@ -379,6 +379,23 @@ class OrchestratorSession:
         self.stats["lip_cut_fired"] = 0
         self.stats["lip_cut_shadow"] = 0
 
+        # ---- 唇动门控（ASR 上行：主说话人没在说 → 送静音）----------------
+        #
+        # 背景人声的根本问题是「不该被 ASR 看到」：在线 VAD 是 FireRed，
+        # 明确忽略 vad_energy/vad_snr（实测 -100→-30 背景段照样
+        # spk=HIGH ev=speech），段级能量门只抹文本、不动感知状态。
+        # 所以把「主说话人没在说」的音频在送 ASR 前换成静音。
+        # 三档见 asr/lip_gate.py；默认 off（其他部署行为不变）。
+        from .asr.lip_gate import LipAsrGate
+        self._lip_gate = LipAsrGate(
+            mode=str(config.get("asr_lip_gate") or "off"),
+            hold_ms=int(_lc("asr_lip_hold_ms", 1000)),
+            preroll_ms=int(_lc("asr_lip_preroll_ms", 600)),
+            stale_ms=int(_lc("asr_lip_stale_ms", 1500)),
+        )
+        if self._lip_gate.mode == "off":
+            self._lip_gate = None
+
         # ---- AEC 感知（snr_db / noise.burst 的权威来源）------------------
         #
         # ASR 服务吃的是**降噪后**的音频，那里算出的 SNR 天然偏乐观、突发
@@ -640,8 +657,11 @@ class OrchestratorSession:
         # 无 AEC 时唇动吃上游 mic（浏览器原生 AEC 已消过回声）。
         self._feed_face_mono(seg)
         if self.asr is not None:
+            chunks = (self._lip_gate.process(seg)
+                      if self._lip_gate is not None else (seg,))
             try:
-                await self.asr.push(seg)
+                for c in chunks:
+                    await self.asr.push(c)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("ASR push 失败: %s", exc)
         if self.omni is not None:
@@ -2616,6 +2636,9 @@ class OrchestratorSession:
                 # 在人脸信号循环里跑（25Hz，带 ev.t 采样轴时刻），不另起任务。
                 if self._lip_cut_gate.step(ev.t, ev.valid, ev.speaking):
                     await self._fire_lip_cut(ev)
+                # 唇动门控（ASR 上行）：记录最新「主说话人是否在说」。
+                if self._lip_gate is not None:
+                    self._lip_gate.observe(ev.valid, ev.speaking)
                 # G1 每帧 state 快照（≈208ms 一次）。挂在观测上随 face.state
                 # 一起发 —— 前端不必为它单开一条通道。
                 if ev.state is not None:
@@ -2805,8 +2828,14 @@ class OrchestratorSession:
             except asyncio.TimeoutError:
                 continue
             if self.asr is not None:
+                # 唇动门控只作用于 ASR 上行：主说话人没在说时送静音，
+                # 音频时钟与采样数严格守恒（见 asr/lip_gate.py）。
+                # OmniLLM 不收门控影响 —— 它另有自己的上下文。
+                chunks = (self._lip_gate.process(seg)
+                          if self._lip_gate is not None else (seg,))
                 try:
-                    await self.asr.push(seg)
+                    for c in chunks:
+                        await self.asr.push(c)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("ASR push 失败: %s", exc)
             if self.omni is not None:
@@ -3266,4 +3295,6 @@ class OrchestratorSession:
             if peak < 1e-6 and lo is not None and t > lo:
                 lines.append("    ⚠️ 参考轨近期为静音 —— AEC 的 farend 是零，"
                              "回声不会被消除")
+        if self._lip_gate is not None:
+            lines.append(f"  {self._lip_gate.summary()}")
         return "\n".join(lines)

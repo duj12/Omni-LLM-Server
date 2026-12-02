@@ -424,6 +424,25 @@ class Settings:
     #: 切一次之后的冷却（毫秒），冷却期内不重复触发。
     lip_cut_cooldown_ms: int = field(default_factory=lambda: int(os.environ.get(
         "ORCH_LIP_CUT_COOLDOWN_MS", "800")))
+    #: **唇动门控**（ASR 上行）：主说话人没在说时，把送 ASR 的音频换成
+    #: 静音。与 ``lip_cut`` 的区别：那个只是让 ASR 提前分段，背景人声
+    #: 照样被识别；这个让背景人声**根本进不了** ASR。
+    #:   ``off``    = 关闭（默认，行为不变）；
+    #:   ``shadow`` = 音频照发，只统计「本应静音」的时长（灰度观察）；
+    #:   ``apply``  = 真的送静音。
+    #: 设计与非对称风险（失败开放/前导缓冲）见 ``asr/lip_gate.py``。
+    asr_lip_gate: str = field(default_factory=lambda: os.environ.get(
+        "ORCH_ASR_LIP_GATE", "off").strip().lower())
+    #: 最后一次「在说话」观测之后保持开门的时长（跨词停顿不切碎）。
+    asr_lip_hold_ms: int = field(default_factory=lambda: int(os.environ.get(
+        "ORCH_ASR_LIP_HOLD_MS", "1000")))
+    #: 闭门期间保留多少真实音频，开门时补发（防止唇动比声音晚切掉句首）。
+    asr_lip_preroll_ms: int = field(default_factory=lambda: int(os.environ.get(
+        "ORCH_ASR_LIP_PREROLL_MS", "600")))
+    #: 超过多久没有**有效**人脸观测就放行（人脸线程卡住/服务挂掉时
+    #: 不能把用户语音一起堵死）。
+    asr_lip_stale_ms: int = field(default_factory=lambda: int(os.environ.get(
+        "ORCH_ASR_LIP_STALE_MS", "1500")))
     #: 录制时是否向客户端要 8 声道原始 PCM（存成 ``-raw8.flac``）。
     #:
     #: 与 ``face_pcm8`` 解耦：人脸要不要 PCM 是**算法**需求，转储要不要是

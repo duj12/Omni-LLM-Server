@@ -93,6 +93,23 @@ export ORCH_LIP_CUT_ARM_MS="${ORCH_LIP_CUT_ARM_MS:-240}"
 export ORCH_LIP_CUT_SILENCE_MS="${ORCH_LIP_CUT_SILENCE_MS:-40}"
 export ORCH_LIP_CUT_COOLDOWN_MS="${ORCH_LIP_CUT_COOLDOWN_MS:-800}"
 
+# 唇动门控（ASR 上行）：主说话人没在说时把送 ASR 的音频换成静音，
+# 背景人声根本进不了 ASR（lip_cut 只是让段提前结束，背景仍会被识别）。
+# 在线 VAD 是 FireRed，明确忽略 vad_energy/vad_snr —— 实测把
+# vad_energy 从 -100 调到 -30，背景段照样 spk=HIGH ev=speech；只能在
+# 源头静音。失败开放 + 前导缓冲见 orchestrator/asr/lip_gate.py。
+#   off    = 关闭（完整回到老行为）
+#   shadow = 音频照发，只统计「本应静音」的时长（灰度观察）
+#   apply  = 真的送静音
+export ORCH_ASR_LIP_GATE="${ORCH_ASR_LIP_GATE:-apply}"
+export ORCH_ASR_LIP_HOLD_MS="${ORCH_ASR_LIP_HOLD_MS:-1000}"
+# 前导缓冲必须**大于唇动起说时延**。2026-12-02 用 s-261768/e1516 两场录制
+# 回放实测：CAST-ASD 对这段用户语音的「开始说话」晚了 ~3s（整句 3.2s，
+# 只在末尾检测到），600ms 前导会把「给我介绍」切掉，只识出「公司是干什么
+# 的？」；4s 前导能补回整句，且闭门期间的背景段不受影响（门不开就不补发）。
+export ORCH_ASR_LIP_PREROLL_MS="${ORCH_ASR_LIP_PREROLL_MS:-4000}"
+export ORCH_ASR_LIP_STALE_MS="${ORCH_ASR_LIP_STALE_MS:-1500}"
+
 # 算法 AEC 的 D 必须按设备实测；250ms 只是占位，默认仍为浏览器 AEC。
 # AGV 设备首次接入后会自己测出 D 并写进下面的独立延迟记录文件。
 export ORCH_AEC_DEFAULT_DELAY_MS="${ORCH_AEC_DEFAULT_DELAY_MS:-250}"
@@ -198,6 +215,7 @@ echo "  Agent gRPC      = $ORCH_AGENT_GRPC（每会话独立 Interact）" >&2
 echo "  Omni            = $ORCH_OMNI_URL" >&2
 echo "  人脸            = ${ORCH_FACE_SERVICE_URL:-本地 .so（仅单会话）}（音频 = $ORCH_FACE_AUDIO，回退 = $ORCH_FACE_AUDIO_FALLBACK）" >&2
 echo "  唇动切分        = $ORCH_LIP_CUT（武装 ${ORCH_LIP_CUT_ARM_MS}ms / 静音 ${ORCH_LIP_CUT_SILENCE_MS}ms / 冷却 ${ORCH_LIP_CUT_COOLDOWN_MS}ms）" >&2
+echo "  唇动门控(ASR)   = $ORCH_ASR_LIP_GATE（保持 ${ORCH_ASR_LIP_HOLD_MS}ms / 前导 ${ORCH_ASR_LIP_PREROLL_MS}ms / 过期 ${ORCH_ASR_LIP_STALE_MS}ms）" >&2
 echo "  python          = $PY" >&2
 echo "  音视频转储      = $ORCH_DUMP_AUDIO" >&2
 echo "  延迟记录        = $ORCH_DELAY_STORE" >&2
