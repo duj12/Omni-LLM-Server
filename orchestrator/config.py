@@ -66,6 +66,16 @@ class Settings:
         "ORCH_ASR_PERCEPTION", "1").strip().lower() not in
         ("0", "false", "off", "no"))
 
+    # ASR 分句敏感度（**每连接**下发给服务端，按会话生效）：
+    #   vad_tail_sil      —— VAD 判「这段说完」所需的段尾静音；
+    #   turnsense_wait_ms —— TurnSense 判 incomplete 后最多等多久把前段
+    #                        合并进来（超时才把 pending 段按 complete 放出）。
+    # 默认沿用 600/1000；AGV 版在 run_orch_agv.sh 里收紧到 300/300。
+    asr_vad_tail_sil: int = field(default_factory=lambda: int(os.environ.get(
+        "ORCH_ASR_VAD_TAIL_SIL", "600")))
+    asr_turnsense_wait_ms: int = field(default_factory=lambda: int(os.environ.get(
+        "ORCH_ASR_TURNSENSE_WAIT_MS", "1000")))
+
     # AEC 感知（``snr_db`` / ``noise.burst``）来源开关：
     #   "off"    —— 不向 AEC 服务开感知，这两个值继续用 ASR 的（改动前行为）；
     #   "shadow" —— 照常查询并打日志，**不覆盖** ASR 的值（灰度对照）；
