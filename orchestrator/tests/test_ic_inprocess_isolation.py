@@ -31,26 +31,22 @@ def test_state_and_agent_projection_are_session_local(clients):
     first.apply("apply_asr", transcript="A说的话", asr_confidence="HIGH")
     second.apply("apply_asr", transcript="B说的话", asr_confidence="LOW")
     first.apply("apply_identity", identity_id="uid-A", identity_confidence="HIGH", display_name="甲")
-    first.apply_agent(status="pending_announce", session_end_pending=True)
+    first.apply_agent(status="pending_announce")
     assert first.engine.state.speech.transcript == "A说的话"
     assert second.engine.state.speech.transcript == "B说的话"
     assert second.engine.state.person.identity_id is None
     assert first.engine.state.agent.status is AgentStatus.PENDING_ANNOUNCE
     assert second.engine.state.agent.status is AgentStatus.IDLE
-    assert second.engine.state.agent.session_end_pending is False
 
 
 @pytest.mark.parametrize("status", ["BUSY", "busy", "Busy"])
 def test_agent_projection_normalizes_status_and_preserves_omitted_fields(clients, status):
     client = clients("state")
     client.apply_agent(status=status)
-    client.apply_agent(session_end_pending=True)
     assert client.engine.state.agent.status is AgentStatus.BUSY
-    assert client.engine.state.agent.session_end_pending is True
     client.apply_agent(status="unknown")
     client.apply_agent()
     assert client.engine.state.agent.status is AgentStatus.BUSY
-    assert client.engine.state.agent.session_end_pending is True
 
 
 def test_identity_greet_text_reaches_the_engine(clients):

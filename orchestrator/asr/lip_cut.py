@@ -61,10 +61,10 @@
 
 改为：
 
-  · **静音窗 300ms**（``ORCH_LIP_CUT_SILENCE_MS`` 默认值）：短暂的
-    尾 False 不再切，VAD 自己收句；背景人立即接话时唇动持续 False，
-    300ms 仍能切（``s-02bf``：11.12 停、11.3 背景接话、11.44 切分，
-    背景段被正确丢弃）。
+  · **静音窗 300ms**（``run_orch_agv.sh`` 的 ``ORCH_LIP_CUT_SILENCE_MS``
+    默认值；``Settings`` 缺省仍是 40ms）：短暂的尾 False 不再切，VAD 自己
+    收句；背景人立即接话时唇动持续 False，300ms 仍能切（``s-02bf``：
+    11.12 停、11.3 背景接话、11.44 切分，背景段被正确丢弃）。
   · **final 归属窗 800ms**（``ORCH_LIP_CUT_POST_FINAL_MS``）：刚出 final
     后的短暂 speaking=False 属于这句 final；``t1`` 之前的 speaking 也
     不会拿去武装新段（``final_seen``）。

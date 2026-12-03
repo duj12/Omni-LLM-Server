@@ -4,7 +4,7 @@ import socket
 
 import pytest
 
-from interaction.state import SessionMode
+from interaction.state import SessionMode, now_ms
 from orchestrator.interaction.inprocess import InProcessICClient
 
 
@@ -28,7 +28,10 @@ async def test_end_tick_enqueues_while_host_output_waits(monkeypatch):
     consumer = asyncio.create_task(host_output())
     try:
         client.engine.state.session.mode = SessionMode.SPEAKING
-        client.engine.state.session.absent_ms = 10_000
+        # 结束只由外部请求发起；这里直接摆好「结束语已播完」的收尾闩。
+        client.engine.state.session.session_end_pending = True
+        client.engine.state.session.farewell_playback_seen = True
+        client.engine.state.session.farewell_armed_ms = now_ms()
         action = await asyncio.wait_for(client.tick(50), 0.5)
         await asyncio.wait_for(started.wait(), 0.5)
         assert action.type.value == "END"

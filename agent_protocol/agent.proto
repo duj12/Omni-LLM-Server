@@ -108,7 +108,9 @@ message AgentState {
     PENDING_ANNOUNCE = 3;
   }
   optional Status status = 1;
-  optional bool session_end_pending = 2;
+  // 2 曾用于 Agent 主动收工标记；结束已统一由外部请求发起，字段退休。
+  reserved 2;
+  reserved "session_end_pending";
 }
 
 message TextChunk {

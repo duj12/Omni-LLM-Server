@@ -1,9 +1,6 @@
-"""外部结束：只有 AGV 开放，编排把请求转给 IC。"""
+"""外部结束：所有终端都接受，编排把请求转给 IC。"""
 
-from orchestrator.interaction.inprocess import (
-    InProcessICClient,
-    end_supported,
-)
+from orchestrator.interaction.inprocess import InProcessICClient
 
 
 class FakeEngine:
@@ -22,12 +19,6 @@ def _client(engine) -> InProcessICClient:
     client.available = True
     client._engine = engine
     return client
-
-
-def test_only_agv_supports_external_end():
-    assert end_supported("agv") is True
-    assert end_supported("large_screen") is False
-    assert end_supported("desktop_screen") is False
 
 
 def test_client_forwards_external_end():

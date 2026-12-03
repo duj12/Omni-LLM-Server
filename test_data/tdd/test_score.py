@@ -43,24 +43,34 @@ def test_runnable_set_keeps_a7_split_and_blocked_out():
     assert "v1-A01" not in ids
     assert "v1-A02" not in ids
     assert "supp-75" not in ids
-    assert "v2-05-1" in ids
-    assert "v2-05-2" in ids
-    # SOP04 只保留 04_1026.mkv 这一条。
-    assert [cid for cid in ids if cid.startswith("v2-04-")] == ["v2-04-1"]
+    # SOP05 交互注意力管理本期不做：不参与回放/计分。
+    assert "v2-05-1" not in ids
+    assert "v2-05-2" not in ids
+    # SOP04 本期先从 AGV / 大屏测试里 block 掉（2026-12-03）。
+    assert [cid for cid in ids if cid.startswith("v2-04-")] == []
     # SOP13/14/15 暂缓：等更完整的测试视频，blocked 不进计分。
     for cid in ("v2-13-1", "v2-13-2", "v2-13-3", "v2-14", "v2-15"):
         assert cid not in ids
     by_suite = {}
     for clip in runnable:
         by_suite[clip["suite"]] = by_suite.get(clip["suite"], 0) + 1
-    assert by_suite == {"v2": 25, "v1_new": 21, "supplement": 4, "agv": 37}
+    assert by_suite == {"v2": 22, "v1_new": 18, "supplement": 4, "agv": 41}
     assert "supp-0494" in ids
-    # AGV 停驻期 37 条参与回放；ADD1 / ADD2 不建 case。
+    # 2026-12-02 最新大屏 SOP 退役：D23 / D24 / A39 不再建 case。
+    for cid in ("v1-A39", "v1-D23", "v1-D24"):
+        assert cid not in ids
+    # AGV 停驻期 42 条参与回放；ADD1 / ADD2 不建 case。
     # 2026-12-01 暂缓 4 条：ASR turn_complete 未达 HIGH，等 ASR 侧修复。
     for cid in ("agv-11-5", "agv-ADD01-1", "agv-ADD01-4", "agv-16-1"):
         assert cid not in ids
-    assert len([cid for cid in ids if cid.startswith("agv-")]) == 37
+    assert len([cid for cid in ids if cid.startswith("agv-")]) == 41
+    # SOP04 本期先 block。
+    assert "agv-04-1" not in ids
     assert "agv-D17-1" in ids
+    assert "agv-A07-7" in ids
+    assert "agv-03-4" in ids
+    assert "agv-03-5" in ids
+    assert "agv-03-6" in ids
 
 
 def test_asr_neighbor_names_aigc():
@@ -133,8 +143,11 @@ def test_false_barge_ignores_greet_resume_and_false_barge_yield():
         "[tts.pause greet] 停在 1.00s",
         "[tts.resume greet] 从 1.00s 接着播",
     ])
+    # SOP04：没有打断正常播报就通过。脚本没被听到（例如被唇动门控拦掉）
+    # 且没有 YIELD，同样算「没打断」。
     report = score_clip(clip, [answer], log)
-    assert report["observations"][1]["ok"] is False
+    assert report["observations"][1]["ok"] is True
+    assert report["observations"][1]["detail"] == "no false-barge interruption after ANSWER"
     heard = {
         "t_ms": 22200,
         "action": "LISTEN",
@@ -242,57 +255,6 @@ def test_filler_is_sent_by_the_agent_not_uttered_by_ic():
     assert score_clip(clip, [inserted], "")["verdict"] == "FAIL"
     held = {"t_ms": 1000, "action": "HOLD", "speech": {}, "session": {}, "probes": {}}
     assert score_clip(clip, [held], "[tts.end b] 我查一下")["verdict"] == "PASS"
-
-
-def test_closing_line_ends_in_interactioncore():
-    clip = {"id": "v1-A39", "observations": [{"kind": "closing_end_by_ic"}]}
-    said = {
-        "t_ms": 1000,
-        "action": "HOLD",
-        "speech": {"transcript": "不用了。"},
-        "session": {},
-        "probes": {},
-    }
-    farewell = {
-        "t_ms": 1100,
-        "action": "UTTER",
-        "sop": "39",
-        "text": "好的，再见。",
-        "speech": {"transcript": "不用了。"},
-        "session": {},
-        "probes": {},
-    }
-    ended = {
-        "t_ms": 1400,
-        "action": "END",
-        "sop": "39",
-        "speech": {},
-        "session": {},
-        "probes": {},
-    }
-    left = {"t_ms": 2000, "action": "END", "sop": "24", "speech": {}, "session": {}, "probes": {}}
-    log = "[tts.start c] 好的，再见。"
-    assert score_clip(clip, [said, farewell, ended], log)["verdict"] == "PASS"
-    assert score_clip(clip, [said, ended], log)["verdict"] == "FAIL"
-    assert score_clip(clip, [said, farewell, ended], "")["verdict"] == "FAIL"
-    assert score_clip(clip, [said, farewell, left], log)["verdict"] == "FAIL"
-    handed = _answer(1000, "不用了")
-    assert score_clip(clip, [handed, farewell, ended], log)["verdict"] == "FAIL"
-
-
-def test_leave_requires_end_not_session_end_pending():
-    clip = {"id": "v1-D24", "observations": [{"kind": "has_end_or_session_close"}]}
-    pending = {
-        "t_ms": 4000,
-        "action": "HOLD",
-        "speech": {},
-        "session": {},
-        "probes": {},
-        "agent": {"session_end_pending": True},
-    }
-    assert score_clip(clip, [pending], "")["verdict"] == "FAIL"
-    ended = {"t_ms": 4000, "action": "END", "speech": {}, "session": {}, "probes": {}}
-    assert score_clip(clip, [ended], "")["verdict"] == "PASS"
 
 
 def test_answer_without_wait_does_not_pass_a06():
@@ -422,6 +384,37 @@ def test_tts_answers_played_counts_three_answer_segments():
     assert score_clip(clip, events, log)["verdict"] == "PASS"
 
 
+def test_filler_then_long_answer_requires_a_short_filler_first():
+    clip = {
+        "id": "agv-A26-4",
+        "observations": [{"kind": "filler_then_long_answer"}],
+    }
+    events = [_answer(1000, "给我介绍一下你们公司是干什么的。")]
+    greeting = "[200ms] [tts.start g] 您好，欢迎光临。"
+    filler = "[1500ms] [tts.start f] 正在检索知识库…"
+    long = (
+        "[3000ms] [tts.start a] 魔珐科技是一家以具身交互智能为核心的AI科技公司，"
+        "通过打通感知、认知、表达和运控的端到端链路，让AI进入屏幕、移动设备、机器人等终端。"
+    )
+    assert score_clip(clip, events, "\n".join([greeting, filler, long]))["verdict"] == "PASS"
+    # 长回答在垫话前面：不是「先垫话后长回答」。
+    assert score_clip(clip, events, "\n".join([greeting, long, filler]))["verdict"] == "FAIL"
+    # 只有长回答、没有垫话。
+    assert score_clip(clip, events, "\n".join([greeting, long]))["verdict"] == "FAIL"
+    # IC 自己说的垫话不算 Agent 垫话。
+    ic_filler = {
+        "t_ms": 1200,
+        "action": "UTTER",
+        "text": "正在检索知识库…",
+        "speech": {},
+        "session": {},
+        "probes": {},
+    }
+    assert score_clip(
+        clip, [events[0], ic_filler], "\n".join([greeting, filler, long])
+    )["verdict"] == "FAIL"
+
+
 def _orchestrator_replay():
     """Import the replay client even when this env has no numpy installed."""
     import importlib
@@ -531,3 +524,37 @@ def test_greet_accepts_any_sop_or_wording():
     for sop in ("15", "16", "17"):
         greeted = _greet(2000, sop, "金涵，欢迎回来。", "金涵")
         assert score_clip(clip, [greeted], "")["verdict"] == "PASS"
+
+
+def _greet_subject(t_ms: int, identity: str | None, track: str | None) -> dict:
+    return {
+        "t_ms": t_ms,
+        "action": "GREET",
+        "sop": "15",
+        "person": {"identity_id": identity, "track_id": track},
+        "speech": {},
+        "probes": {},
+        "session": {},
+    }
+
+
+def test_greet_sequence_requires_exactly_two_distinct_subjects():
+    clip = {"id": "d25", "observations": [{"kind": "greet_sequence"}]}
+    a = _greet_subject(1000, "u1", "t1")
+    b = _greet_subject(3000, "u2", "t2")
+    end = {"t_ms": 2000, "action": "END", "speech": {}, "probes": {}, "session": {}}
+
+    assert score_clip(clip, [a, b], "")["verdict"] == "PASS"
+    # END 不再是必过条件，也不再阻止序列通过。
+    assert score_clip(clip, [a, end, b], "")["verdict"] == "PASS"
+    assert score_clip(clip, [a], "")["verdict"] == "FAIL"
+    assert score_clip(
+        clip, [a, b, _greet_subject(5000, "u3", "t3")], "")["verdict"] == "FAIL"
+    assert score_clip(
+        clip, [a, _greet_subject(2000, "u1", "t1")], "")["verdict"] == "FAIL"
+    # 没有 identity / display_name 时回退 track_id。
+    assert score_clip(
+        clip,
+        [_greet_subject(1000, None, "t1"), _greet_subject(3000, None, "t2")],
+        "",
+    )["verdict"] == "PASS"

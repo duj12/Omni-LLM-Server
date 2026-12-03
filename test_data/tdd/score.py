@@ -159,6 +159,16 @@ def _answers(events: list[dict]) -> list[dict]:
     return [e for e in events if e.get("action") == "ANSWER"]
 
 
+def _answer_text(event: dict) -> str:
+    """ANSWER 的证据文本。
+
+    优先用事件里的 ``text``：IC 派给 Agent 的是冻结的待回答话轮，等这拍
+    的 ``speech.transcript`` 可能已经被新 partial 覆盖（A06-1：答的是
+    「介绍一下」，当拍转写却是「法」）。没有 ``text`` 时退回转写。
+    """
+    return str(event.get("text") or "").strip() or _transcript(event)
+
+
 def _session(event: dict) -> dict:
     session = event.get("session") or {}
     return session if isinstance(session, dict) else {}
@@ -243,7 +253,6 @@ def _obs_patterns(clip: dict) -> list[str]:
 _ASK_AGAIN = "抱歉，能请您再说一遍吗？"
 _FILLER_RE = re.compile(r"我查一下|正在检索")
 _TTS_LINE_RE = re.compile(r"\[tts\.(?:start|end) [^\]]*\]\s*(.*)")
-_CLOSING_KEYS = ("不用了", "没事了")
 
 
 def _event_text(event: dict) -> str:
@@ -304,7 +313,7 @@ def check_answer_target_regex(obs: dict, events: list[dict], log: str, clip: dic
     hits = []
     seen = []
     for event in _answers(events):
-        text = _transcript(event)
+        text = _answer_text(event)
         seen.append(text[:40])
         if transcript_matches_pattern(text, pattern):
             hits.append((event.get("t_ms"), text[:40]))
@@ -317,7 +326,7 @@ def check_answer_target_contains(obs: dict, events: list[dict], log: str, clip: 
     needles = [str(x) for x in (obs.get("any_of") or [])]
     seen = []
     for event in _answers(events):
-        text = _transcript(event)
+        text = _answer_text(event)
         seen.append(text[:40])
         if any(same_referent(text, needle) for needle in needles):
             return True, f"ANSWER names {needles} @ {event.get('t_ms')}: {text[:40]}"
@@ -419,7 +428,19 @@ def check_false_barge_soft_resume_or_ignore(obs: dict, events: list[dict], log: 
             break
     if script_seen:
         return True, "false-barge script heard after ANSWER and not yielded"
-    return False, "no soft resume and false-barge script not heard after ANSWER"
+
+    # SOP04（AGV / 大屏同一口径）：只要没打断正常播报就通过。
+    # 唇动门控可能把误打断脚本整段拦掉，IC 根本没收到；没有 YIELD 即视为
+    # 未打断，不再要求「脚本必须被听到」。
+    interrupted = [
+        (int(event.get("t_ms") or 0), _transcript(event)[:40])
+        for event in events
+        if event.get("action") == "YIELD"
+        and int(event.get("t_ms") or 0) >= answer_ms
+    ]
+    if interrupted:
+        return False, f"YIELD after ANSWER without soft resume {interrupted}"
+    return True, "no false-barge interruption after ANSWER"
 
 
 def check_attention_pause_then_resume(obs: dict, events: list[dict], log: str, clip: dict) -> tuple[bool, str]:
@@ -633,11 +654,11 @@ def check_answer_after_wait(obs: dict, events: list[dict], log: str, clip: dict)
         return False, "no WAIT sop=06"
 
     def target(event: dict) -> bool:
-        return not pattern or transcript_matches_pattern(_transcript(event), pattern)
+        return not pattern or transcript_matches_pattern(_answer_text(event), pattern)
 
     first_wait = min(waits)
     early = [
-        (event.get("t_ms"), _transcript(event)[:40])
+        (event.get("t_ms"), _answer_text(event)[:40])
         for event in _answers(events)
         if int(event.get("t_ms") or 0) <= first_wait and target(event)
     ]
@@ -763,57 +784,42 @@ def check_tts_answers_played(obs: dict, events: list[dict], log: str, clip: dict
     return True, f"answer-window TTS segments x{len(segments)}; no start cancel"
 
 
-def check_closing_end_by_ic(obs: dict, events: list[dict], log: str, clip: dict) -> tuple[bool, str]:
-    """说完「不用了」或「没事了」后：IC 说出结束语，TTS 播了，再 END sop=39。
+def check_filler_then_long_answer(obs: dict, events: list[dict], log: str, clip: dict) -> tuple[bool, str]:
+    """A26：先听到一段短垫话，随后听到一段长正式回答。
 
-    离开画面的 END sop=24 不算。这句也不能交给 Agent。
+    只看第一个 IC ANSWER 之后的 TTS；InteractionCore 自己播的问候/修复不算。
+    垫话按字数判定（默认 ≤24 字），长回答默认 ≥30 字，且必须排在垫话之后。
     """
-    closing_ms = [
-        int(event.get("t_ms") or 0)
+    min_long = int(obs.get("min_long_chars") or 30)
+    max_filler = int(obs.get("max_filler_chars") or 24)
+    first_answer_ms = _first_answer_ms(events)
+    ic_lines = {
+        (event.get("text") or "").strip()
         for event in events
-        if any(key in _compact(_transcript(event)) for key in _CLOSING_KEYS)
+        if event.get("action") in {"UTTER", "GREET"} and (event.get("text") or "").strip()
+    }
+    segments = [
+        (ms, text)
+        for ms, text in _tts_start_segments(log)
+        if text.strip()
+        and text.strip() not in ic_lines
+        and (first_answer_ms is None or ms is None or ms >= first_answer_ms)
     ]
-    if not closing_ms:
-        return False, "no 不用了 or 没事了 in the transcript"
-    handed = [
-        event
-        for event in _answers(events)
-        if any(key in _compact(_transcript(event)) for key in _CLOSING_KEYS)
-    ]
-    if handed:
-        return False, "handed 不用了 or 没事了 to Agent"
-    uttered = [
-        event
-        for event in events
-        if event.get("action") == "UTTER"
-        and str(event.get("sop") or "") == "39"
-        and int(event.get("t_ms") or 0) >= min(closing_ms)
-        and (event.get("text") or "").strip()
-    ]
-    if not uttered:
-        return False, "no IC farewell UTTER after 不用了"
-    farewell = (uttered[0].get("text") or "").strip()
-    uttered_at = int(uttered[0].get("t_ms") or 0)
-    if farewell not in _tts_lines(log):
-        return False, f"farewell {farewell} was not played on TTS"
-    ends = [
-        int(event.get("t_ms") or 0)
-        for event in events
-        if event.get("action") == "END"
-        and str(event.get("sop") or "") == "39"
-        and int(event.get("t_ms") or 0) >= uttered_at
-    ]
-    if ends:
-        return True, f"farewell {farewell} then END sop=39 @ {ends[0]}"
-    return False, "no END sop=39 after the farewell"
-
-
-def check_has_end_or_session_close(obs: dict, events: list[dict], log: str, clip: dict) -> tuple[bool, str]:
-    """离开要交出 END。session_end_pending 不算结束。"""
-    ends = [e.get("t_ms") for e in events if e.get("action") == "END"]
-    if ends:
-        return True, f"END @ {ends[0]}"
-    return False, "no END"
+    for i, (filler_ms, filler_text) in enumerate(segments):
+        if len(filler_text.strip()) > max_filler:
+            continue
+        for long_ms, long_text in segments[i + 1:]:
+            if len(long_text.strip()) >= min_long:
+                return True, (
+                    f"filler {filler_text.strip()[:20]!r} @ {filler_ms} → "
+                    f"long answer {len(long_text.strip())} chars @ {long_ms}"
+                )
+    if len(segments) < 2:
+        return False, f"answer-window TTS segments x{len(segments)} < 2"
+    return False, (
+        "no short filler followed by a long answer: "
+        f"{[text.strip()[:24] for _, text in segments]}"
+    )
 
 
 def check_has_greet(obs: dict, events: list[dict], log: str, clip: dict) -> tuple[bool, str]:
@@ -841,32 +847,32 @@ def check_no_greet(obs: dict, events: list[dict], log: str, clip: dict) -> tuple
     return True, "no GREET"
 
 
-def check_has_end_or_soft_exit(obs: dict, events: list[dict], log: str, clip: dict) -> tuple[bool, str]:
-    ends = [
-        (e.get("t_ms"), e.get("sop"))
-        for e in events
-        if e.get("action") == "END"
-    ]
-    if ends:
-        return True, f"END {ends[0]}"
-    return False, "no END"
-
-
-def check_second_subject_gets_greet(obs: dict, events: list[dict], log: str, clip: dict) -> tuple[bool, str]:
-    end_ms = next(
-        (int(e.get("t_ms") or 0) for e in events if e.get("action") == "END"),
-        None,
+def check_greet_sequence(obs: dict, events: list[dict], log: str, clip: dict) -> tuple[bool, str]:
+    """D25：恰好两次 GREET，A/B 不同；不要求 END。"""
+    greets = sorted(
+        (e for e in events if e.get("action") == "GREET"),
+        key=lambda e: int(e.get("t_ms") or 0),
     )
-    if end_ms is None:
-        return False, "no END before the second GREET"
-    later = [
-        e.get("t_ms")
-        for e in events
-        if e.get("action") == "GREET" and int(e.get("t_ms") or 0) > end_ms
-    ]
-    if later:
-        return True, f"GREET @ {later[0]} after END @ {end_ms}"
-    return False, f"no GREET after END @ {end_ms}"
+    if len(greets) != 2:
+        return False, f"GREET x{len(greets)} != 2"
+
+    def who(event: dict) -> str | None:
+        person = event.get("person") or {}
+        for key in ("identity_id", "display_name", "track_id"):
+            value = person.get(key)
+            if value not in (None, ""):
+                return str(value)
+        return None
+
+    first, second = who(greets[0]), who(greets[1])
+    if first is None or second is None:
+        return False, f"cannot identify GREET subjects: {first!r}, {second!r}"
+    if first == second:
+        return False, f"same subject greeted twice: {first!r}"
+    return True, (
+        f"GREET {first!r} @ {greets[0].get('t_ms')} → "
+        f"{second!r} @ {greets[1].get('t_ms')}"
+    )
 
 
 def _intro_answer_times(events: list[dict]) -> list[int]:
@@ -969,13 +975,11 @@ CHECKS = {
     "answer_subject_ignore_asides": check_answer_subject_ignore_asides,
     "has_insert_or_processing": check_agent_filler_to_tts,
     "agent_filler_to_tts": check_agent_filler_to_tts,
-    "closing_end_by_ic": check_closing_end_by_ic,
-    "has_end_or_session_close": check_has_end_or_session_close,
+    "filler_then_long_answer": check_filler_then_long_answer,
     "has_greet": check_has_greet,
     "has_greet_or_answer": check_has_greet_or_answer,
     "no_greet": check_no_greet,
-    "has_end_or_soft_exit": check_has_end_or_soft_exit,
-    "second_subject_gets_greet": check_second_subject_gets_greet,
+    "greet_sequence": check_greet_sequence,
     "answer_intro_magic_twice": check_answer_intro_magic_twice,
     "second_intro_barge_then_answer": check_second_intro_barge_then_answer,
     "no_answer_non_subject_aside": check_no_answer_non_subject_aside,

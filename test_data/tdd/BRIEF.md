@@ -13,10 +13,11 @@
 | `v2` | `# v2-视觉版本（安卓大屏）` | 全部 `runnable` clip 必须过 |
 | `v1_new` | `# v1_new视觉版本（安卓大屏）` | 全部 `runnable` clip 必须过 |
 | `supplement` | `# 补充测试`（s-75 / s-09 / s-279 / s-9554） | 只对 `runnable` 计分；当前 s-75 blocked（等主人声提取），`supp-09`+`supp-279`+`supp-9554` 都须过 |
+| `agv` | `test_data/agv/交互策略SOP-测试用例-移动小车.md` | 全部 `runnable` clip 必须过；素材在 `test_data/agv` |
 
-不包含：旧 `v1` Windows 表、日会记录。源 md 已不再单独列 `v2-纯语音` 验收表；TDD 仍只跑上述三块。
+不包含：旧 `v1` Windows 表、日会记录。源 md 已不再单独列 `v2-纯语音` 验收表；大屏 TDD 仍只跑上述 `v2` / `v1_new` / `supplement` 三块，AGV 另计。
 
-`v2` 绿线包含 SOP05。`v2-05-1`（`05_1_1026.mkv`，侧身背对打电话）和 `v2-05-2`（`05_2_1026.mkv`，正对镜头打电话、时而看屏幕）都是 `runnable`，和其余 v2 片子一起过。IC 硬闸是答天气、打电话或不面向屏幕时 pause、结束电话并面向屏幕时 resume、电话自语不答。Agent 不用停，不单独判红。
+`v2` 绿线**不含 SOP05**。本期大屏与 AGV 都不做交互注意力管理（`INTERACTION_ATTENTION`），也不使用 pause/resume；`v2-05-1`（`05_1_1026.mkv`，侧身背对打电话）和 `v2-05-2`（`05_2_1026.mkv`，正对镜头打电话、时而看屏幕）标为 `blocked`，不参与计分，用例与接口保留，后续开回来再跑。其余 v2 `runnable` 片子必须过。
 
 权威定义：**md 里的「预期效果 / Demo 预期」产品语义**。问题描述只作诊断上下文。见仓库根 `GLOSSARY.md` 的「通过」「行为契约」。
 
@@ -89,6 +90,14 @@ md 写作 `A7 YIELD`。清单 **稳定 id** 仍为 `v1-A07` … `v1-A07-8`（共
 - `supp-279`：主体介绍答一次，不被旁人带走
 - `supp-9554`：四句均 IC ANSWER（「魔珐 / 介绍」、两次「跟你的交互体验是这个」、「穿这个 / 开会 / 合适」）；前三次必须有 Agent TTS（`tts_answers_played`），最后一次接近视频结尾，回复/TTS 可能收不到，不算错
 - **`supp-75` 暂时 `blocked`**（`waiting_subject_voice_extraction`）：md 备注「暂时先不测。等主人声提取ready」。当前只跑 `supp-09` / `supp-279` / `supp-9554`，都须过
+
+## AGV notes
+
+- 源：`test_data/agv/交互策略SOP-测试用例-移动小车.md`；`modes` 默认 `face_voice`（本期无 VLM）
+- ADD1 导航 / ADD2 点击提问不建 video case（单元测试 + 回放注入）；D23 / A39 / D24 划掉，不建 case
+- 2026-12-01 暂缓 4 条（`agv-11-5` / `agv-ADD01-1` / `agv-ADD01-4` / `agv-16-1`）：ASR `turn_complete` 未达 HIGH
+- 2026-12-02 上机补片：`agv-A07-7`（`s-a555f25a1d6d-raw.mkv`，「别说了」YIELD）
+- 2026-12-02 SOP03 失败例三条（均 `runnable`，契约要求不硬打断）：`agv-03-4`（`s-f9cc473fdd6c-raw.mkv`，嗯嗯／原来如此）、`agv-03-5`（`s-3b9dcdc933b6-raw.mkv`，嗯嗯好）、`agv-03-6`（`s-79967b17daea-raw.mkv`，原来如此）
 
 ## Blocked clips
 

@@ -68,8 +68,8 @@ def test_playing_long_line_asks_this_session_and_writes_yes(monkeypatch) -> None
         assert set(question["criteria"]) == {"是", "不是"}
         assert client.engine.state.probes.addressed_to_session == "是"
         assert action.type.value != "YIELD"
-        assert [event["type"] for event in events] == ["pause"]
-        assert events[0]["fade_ms"] > 0
+        # 本期 IC 不使用 pause/resume：只问，不暂停播报。
+        assert events == []
     finally:
         client.close()
 
@@ -88,8 +88,8 @@ def test_no_answer_resumes_on_the_next_beat(monkeypatch) -> None:
         assert names.count("对着当前会话") == 1
         assert "barge_class" in names
         assert second.type.value != "YIELD"
-        assert [event["type"] for event in events] == ["pause", "resume"]
-        assert events[0]["fade_ms"] > 0
+        # 本期不做 pause/resume：判「不是」也不下发续播事件，播报一直没停。
+        assert events == []
         assert client.engine.state.session.playback_active is True
     finally:
         client.close()

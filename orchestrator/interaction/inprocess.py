@@ -30,10 +30,10 @@ def greet_supported(perception_mode: str) -> bool:
     return perception_mode in GREET_MODES
 
 
-#: 终端形态 → 控制接口能力。三个能力目前都只属于 AGV，但分别声明，
-#: 避免其中一项将来扩到别的终端时被迫跟着全部打开。
+#: 终端形态 → 控制接口能力。点击提问大屏和 AGV 都支持；导航活动仍只属于 AGV。
 _TERMINAL_CAPABILITIES = {
-    "agv": frozenset({"activity", "external_end", "touch_ask"}),
+    "agv": frozenset({"activity", "touch_ask"}),
+    "large_screen": frozenset({"touch_ask"}),
 }
 
 
@@ -45,13 +45,8 @@ def activity_supported(terminal_kind: str) -> bool:
     return _terminal_supports(terminal_kind, "activity")
 
 
-def end_supported(terminal_kind: str) -> bool:
-    """外部结束只属于 AGV；大屏仍由用户话轮或宿主生命周期结束。"""
-    return _terminal_supports(terminal_kind, "external_end")
-
-
 def ask_supported(terminal_kind: str) -> bool:
-    """屏幕点击提问只属于 AGV。"""
+    """终端是否支持屏幕点击提问（AGV 与大屏都支持）。"""
     return _terminal_supports(terminal_kind, "touch_ask")
 
 
@@ -209,8 +204,7 @@ class InProcessICClient:
                     "  ← 持续失败会让 IC 状态停在默认值、决策永远不变",
                     method, n, type(exc).__name__, exc)
 
-    def apply_agent(self, status: Optional[str] = None,
-                    session_end_pending: Optional[bool] = None) -> None:
+    def apply_agent(self, status: Optional[str] = None) -> None:
         """智脑薄投影 —— Agent 经 `POST /v1/ic/apply_agent` 写进来。
 
         `None` = 不改该字段（与 proto 的 UNSET 语义一致）；非法 status 归一为
@@ -233,7 +227,7 @@ class InProcessICClient:
         # 两个模式对同一个请求必须解释成同一个结果，否则「换模式」会静默
         # 改变语义。
         from .client import agent_patch_kwargs
-        kwargs = agent_patch_kwargs(status, session_end_pending)
+        kwargs = agent_patch_kwargs(status)
         if not kwargs:
             return
         self.apply("apply_agent", **kwargs)

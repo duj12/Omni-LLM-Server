@@ -440,8 +440,8 @@ class Settings:
     lip_cut_arm_ms: int = field(default_factory=lambda: int(os.environ.get(
         "ORCH_LIP_CUT_ARM_MS", "240")))
     #: 触发条件：武装后主说话人连续多久没说话就切。8773 自己已有
-    #: hold_frames=3（≈120ms）平滑，这里默认只加一帧去抖 —— 不能再叠长
-    #: 确认窗，否则会切进下一句（实测 f712：7.9s 干净、8.0s 切进笑声）。
+    #: hold_frames=3（≈120ms）平滑。库缺省 40ms；AGV 启动脚本用 300ms，
+    #: 避免用户说完后的尾音被切成新段（`s-6135` 的 Hello 幻觉）。
     lip_cut_silence_ms: int = field(default_factory=lambda: int(os.environ.get(
         "ORCH_LIP_CUT_SILENCE_MS", "40")))
     #: 切一次之后的冷却（毫秒），冷却期内不重复触发。

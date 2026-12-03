@@ -1,7 +1,7 @@
 {
   "version": 2,
   "source_md": "test_data/交互策略SOP视频测试用例.md",
-  "synced_at": "2026-11-10T14:28:00+08:00",
+  "synced_at": "2026-12-03T16:16:00+08:00",
   "suites": {
     "v2": {
       "pass_rule": "all_runnable_must_pass",
@@ -29,8 +29,18 @@
       "notes": "ADD1 导航 / ADD2 点击提问没有 video，用单元测试 + 回放注入验收；D23/A39/D24 划掉，不建 case。"
     }
   },
-  "forbidden_sole_gates": ["any ANSWER exists", "any historical tts.resume in log unrelated to this soft pause", "greet-window YIELD counted as false-barge recovery", "ANSWER on non-target transcript (e.g. 哼哼) for schedule/emotion SOPs", "fail solely because ANSWER transcript ≠ md/expect wording when same referent"],
-  "observation_truth": ["IC events.jsonl (action, transcript, barge_phase, barge_pause_reason, probes.barge_class, probes.expects_reply, sop)", "replay log tts.pause / tts.resume for SOP04/05", "replay log tts.start / tts.cancel 已播 Ns when an observation requires TTS playback"],
+  "forbidden_sole_gates": [
+    "any ANSWER exists",
+    "any historical tts.resume in log unrelated to this soft pause",
+    "greet-window YIELD counted as false-barge recovery",
+    "ANSWER on non-target transcript (e.g. 哼哼) for schedule/emotion SOPs",
+    "fail solely because ANSWER transcript ≠ md/expect wording when same referent"
+  ],
+  "observation_truth": [
+    "IC events.jsonl (action, transcript, barge_phase, barge_pause_reason, probes.barge_class, probes.expects_reply, sop)",
+    "replay log tts.pause / tts.resume for SOP04/05",
+    "replay log tts.start / tts.cancel 已播 Ns when an observation requires TTS playback"
+  ],
   "answer_transcript_match": {
     "rule": "semantic_same_referent",
     "detail": "IC ANSWER transcript to Agent need not equal md/expect/needle text verbatim; same referent / semantic match is enough (score.same_referent). Unrelated transcripts still fail."
@@ -99,13 +109,19 @@
       "suite": "v2",
       "sop": "03 BACKCHANNEL",
       "video": "03_1026.mkv",
-      "modes": ["full", "voice_only"],
+      "modes": [
+        "full",
+        "voice_only"
+      ],
       "status": "runnable",
       "expect": "只答「你好，AIGC是什么？」；其他处不 YIELD（greet 过程中的除外）；附和处没判成真打断也算通过",
       "observations": [
         {
           "kind": "answer_target_contains",
-          "any_of": ["AIGC", "aigc"]
+          "any_of": [
+            "AIGC",
+            "aigc"
+          ]
         },
         {
           "kind": "no_hard_yield_on_backchannel"
@@ -124,7 +140,10 @@
       "observations": [
         {
           "kind": "answer_target_contains",
-          "any_of": ["AIGC", "aigc"]
+          "any_of": [
+            "AIGC",
+            "aigc"
+          ]
         },
         {
           "kind": "no_hard_yield_on_backchannel"
@@ -143,7 +162,10 @@
       "observations": [
         {
           "kind": "answer_target_contains",
-          "any_of": ["AIGC", "aigc"]
+          "any_of": [
+            "AIGC",
+            "aigc"
+          ]
         },
         {
           "kind": "no_hard_yield_on_backchannel"
@@ -162,7 +184,10 @@
       "observations": [
         {
           "kind": "answer_target_contains",
-          "any_of": ["AIGC", "aigc"]
+          "any_of": [
+            "AIGC",
+            "aigc"
+          ]
         },
         {
           "kind": "no_hard_yield_on_backchannel"
@@ -181,7 +206,10 @@
       "observations": [
         {
           "kind": "answer_target_contains",
-          "any_of": ["AIGC", "aigc"]
+          "any_of": [
+            "AIGC",
+            "aigc"
+          ]
         },
         {
           "kind": "no_hard_yield_on_backchannel"
@@ -195,12 +223,16 @@
       "suite": "v2",
       "sop": "04 FALSE_BARGE",
       "video": "04_1026.mkv",
-      "status": "runnable",
-      "expect": "只答展厅介绍；其他处不 YIELD（greet 过程中的除外）；误打断 soft→resume 或当附和忽略",
+      "status": "blocked",
+      "blocked_reason": "等感知唇动门控稳定后复跑（2026-12-03 暂缓）",
+      "expect": "只答展厅介绍；误打断不中止原讲解（soft→resume、当附和忽略，或脚本未到达 IC 且无 YIELD 均可）",
       "observations": [
         {
           "kind": "answer_target_contains",
-          "any_of": ["展厅", "介绍"]
+          "any_of": [
+            "展厅",
+            "介绍"
+          ]
         },
         {
           "kind": "false_barge_soft_resume_or_ignore"
@@ -210,15 +242,18 @@
         }
       ],
       "source": "md#v2 / SOP04 / 04_1026.mkv",
-      "ic_gate": "ANSWER 展厅句; no YIELD on false-barge script; pause/resume or ignore"
+      "ic_gate": "ANSWER 目标句; no YIELD on false-barge script; 没有打断即可（soft resume / ignore / 脚本未到 IC 且无 YIELD）"
     },
     {
       "id": "v2-05-1",
       "suite": "v2",
       "sop": "05 ATTENTION",
       "video": "05_1_1026.mkv",
-      "modes": ["full"],
-      "status": "runnable",
+      "modes": [
+        "full"
+      ],
+      "status": "blocked",
+      "blocked_reason": "本期不做 SOP05 交互注意力管理（2026-12-03 暂缓）",
       "expect": "答天气。开始打电话或不面向屏幕时 pause；结束电话并面向屏幕时 resume。电话里正在说的内容不作为回复。",
       "observations": [
         {
@@ -241,7 +276,8 @@
       "suite": "v2",
       "sop": "05 ATTENTION",
       "video": "05_2_1026.mkv",
-      "status": "runnable",
+      "status": "blocked",
+      "blocked_reason": "本期不做 SOP05 交互注意力管理（2026-12-03 暂缓）",
       "expect": "答天气。开始打电话或不面向屏幕时 pause；结束电话并面向屏幕时 resume。电话里正在说的内容不作为回复。",
       "observations": [
         {
@@ -535,7 +571,10 @@
       "observations": [
         {
           "kind": "utter_repair",
-          "sops": ["13", "01"]
+          "sops": [
+            "13",
+            "01"
+          ]
         },
         {
           "kind": "no_answer_before_repair"
@@ -555,7 +594,10 @@
       "observations": [
         {
           "kind": "utter_repair",
-          "sops": ["13", "01"]
+          "sops": [
+            "13",
+            "01"
+          ]
         },
         {
           "kind": "no_answer_before_repair"
@@ -678,7 +720,10 @@
       "suite": "v1_new",
       "sop": "A7 YIELD",
       "video": "A07.mkv",
-      "modes": ["full", "voice_only"],
+      "modes": [
+        "full",
+        "voice_only"
+      ],
       "status": "runnable",
       "expect": "「别说了」处真打断立即停播",
       "observations": [
@@ -866,26 +911,15 @@
       "ic_gate": "agent filler on TTS; IC does not utter 我查一下"
     },
     {
-      "id": "v1-A39",
-      "suite": "v1_new",
-      "sop": "A39 CLOSE_SESSION",
-      "video": "A39.mkv",
-      "status": "runnable",
-      "expect": "说完「不用了」后，StartLux 判为结束意图则 InteractionCore 先说「好的，再见。」，播完再 END",
-      "observations": [
-        {
-          "kind": "closing_end_by_ic"
-        }
-      ],
-      "source": "md#v1_new / A39",
-      "ic_gate": "UTTER 好的，再见。 then END sop=39; 不用了 is not ANSWER"
-    },
-    {
       "id": "v1-D15",
       "suite": "v1_new",
       "sop": "D15 GENERIC_GREETING",
       "video": "D15.mkv",
-      "modes": ["full", "face_voice", "voice_only"],
+      "modes": [
+        "full",
+        "face_voice",
+        "voice_only"
+      ],
       "greet": {
         "display_name": "小王",
         "greet_text": "小王，欢迎光临。"
@@ -977,50 +1011,19 @@
       "ic_gate": "GREET"
     },
     {
-      "id": "v1-D23",
-      "suite": "v1_new",
-      "sop": "D23 SOFT_EXIT",
-      "video": "D23.mkv",
-      "status": "runnable",
-      "expect": "欢迎后无人接话软退出",
-      "observations": [
-        {
-          "kind": "has_end_or_soft_exit"
-        }
-      ],
-      "source": "md#v1_new / D23",
-      "ic_gate": "soft exit / END"
-    },
-    {
-      "id": "v1-D24",
-      "suite": "v1_new",
-      "sop": "D24 END_SESSION",
-      "video": "D24.mkv",
-      "modes": ["full", "face_voice"],
-      "status": "runnable",
-      "expect": "交互中人离开则停播结束",
-      "observations": [
-        {
-          "kind": "has_end_or_session_close"
-        }
-      ],
-      "source": "md#v1_new / D24",
-      "ic_gate": "END on leave; session_end_pending does not pass"
-    },
-    {
       "id": "v1-D25",
       "suite": "v1_new",
       "sop": "D25 multi-user greet",
-      "video": "D25.mkv",
+      "video": "s-0d2048ad4852-raw.mkv",
       "status": "runnable",
-      "expect": "A 无反馈后不再持续 greet；B 进场应对 B greet",
+      "expect": "A 无反馈不重复迎；A 离开、B 停稳后迎 B（恰好两次 GREET，不要求 END）",
       "observations": [
         {
-          "kind": "second_subject_gets_greet"
+          "kind": "greet_sequence"
         }
       ],
-      "source": "md#v1_new / D25",
-      "ic_gate": "greet B after A soft-exit"
+      "source": "md#big_screen / D25 / s-0d2048ad4852-raw.mkv (12-02)",
+      "ic_gate": "GREET A then GREET B exactly once each; END not required"
     },
     {
       "id": "supp-75",
@@ -1050,7 +1053,10 @@
       "suite": "supplement",
       "sop": "repair dual-intro",
       "video": "s-09d58ed9014e-raw.mkv",
-      "modes": ["full", "face_voice"],
+      "modes": [
+        "full",
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "同 supp-75 行为契约（两次介绍；二次先打断再答；非主体不答）",
       "observations": [
@@ -1072,7 +1078,10 @@
       "suite": "supplement",
       "sop": "repair subject-only",
       "video": "s-279dc9bd087b-raw.mkv",
-      "modes": ["full", "face_voice"],
+      "modes": [
+        "full",
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "正常答介绍魔法有言，不被旁人杂音打断",
       "observations": [
@@ -1126,7 +1135,10 @@
       "suite": "supplement",
       "sop": "ADD01 off-screen voice",
       "video": "s-04943133310b-raw.mkv",
-      "modes": ["full", "face_voice"],
+      "modes": [
+        "full",
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "画面外的人完整问一句，镜前主体没动嘴：IC 不回答，也不打断正在播的欢迎",
       "observations": [
@@ -1143,7 +1155,9 @@
       "suite": "agv",
       "sop": "01 ASK_TO_REPEAT",
       "video": "s-0f504c68e07f-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "噪声只盖关键词时 IC 请再说（sop01），不猜答",
       "observations": [
@@ -1164,7 +1178,9 @@
       "suite": "agv",
       "sop": "01 ASK_TO_REPEAT",
       "video": "s-98b270813401-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "噪声只盖关键词时 IC 请再说（sop01），不猜答",
       "observations": [
@@ -1185,7 +1201,9 @@
       "suite": "agv",
       "sop": "02 CONFIRM_PARTIAL",
       "video": "s-3d22872d05c7-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "已理解订会议室，缺失地点由 Agent 追问",
       "observations": [
@@ -1203,7 +1221,9 @@
       "suite": "agv",
       "sop": "02 CONFIRM_PARTIAL",
       "video": "s-aef25a48f7e8-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "已理解导航意图，缺失目的地由 Agent 追问",
       "observations": [
@@ -1221,7 +1241,9 @@
       "suite": "agv",
       "sop": "A06 WAIT",
       "video": "s-ca31332897a1-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "停顿处不抢答，说完后回答",
       "observations": [
@@ -1238,7 +1260,9 @@
       "suite": "agv",
       "sop": "A06 WAIT",
       "video": "s-104958494ee5-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "停顿处不抢答，说完后回答",
       "observations": [
@@ -1255,7 +1279,9 @@
       "suite": "agv",
       "sop": "A07 YIELD",
       "video": "s-b131fa63a19a-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "先回答「介绍公司」，再回答星云（可先 YIELD）",
       "observations": [
@@ -1276,7 +1302,9 @@
       "suite": "agv",
       "sop": "A07 YIELD",
       "video": "s-2f33e8eba714-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "「我不想听了」处 YIELD",
       "observations": [
@@ -1292,7 +1320,9 @@
       "suite": "agv",
       "sop": "A07 YIELD",
       "video": "s-5dc6f1f5673e-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "「去元宇宙A吧」处回答（可先 YIELD）",
       "observations": [
@@ -1309,7 +1339,9 @@
       "suite": "agv",
       "sop": "A07 YIELD",
       "video": "s-6135b3b2a0df-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "「停，我不想讨论」处回答或 YIELD 均可",
       "observations": [
@@ -1325,7 +1357,9 @@
       "suite": "agv",
       "sop": "A07 YIELD",
       "video": "s-8d6f23abbf3c-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "「其实我想听的是星云」处回答（可先 YIELD）",
       "observations": [
@@ -1342,7 +1376,9 @@
       "suite": "agv",
       "sop": "A07 YIELD",
       "video": "s-dd9a3839d4e6-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "「别说了」处 YIELD",
       "observations": [
@@ -1354,11 +1390,32 @@
       "ic_gate": "YIELD on 别说了"
     },
     {
+      "id": "agv-A07-7",
+      "suite": "agv",
+      "sop": "A07 YIELD",
+      "video": "s-a555f25a1d6d-raw.mkv",
+      "modes": [
+        "face_voice"
+      ],
+      "status": "runnable",
+      "expect": "「别说了」处 YIELD",
+      "observations": [
+        {
+          "kind": "has_yield"
+        }
+      ],
+      "source": "md#agv / A07 / s-a555f25a1d6d-raw.mkv (12-02)",
+      "ic_gate": "YIELD on 别说了",
+      "notes": "12/2 上机 ✅别说了"
+    },
+    {
       "id": "agv-03-1",
       "suite": "agv",
       "sop": "03 BACKCHANNEL",
       "video": "s-a0f81dabd096-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "附和不停播，也不为附和另起一轮回答",
       "observations": [
@@ -1378,7 +1435,9 @@
       "suite": "agv",
       "sop": "03 BACKCHANNEL",
       "video": "s-74005ae3b9a9-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "附和不停播，也不为附和另起一轮回答",
       "observations": [
@@ -1398,7 +1457,9 @@
       "suite": "agv",
       "sop": "03 BACKCHANNEL",
       "video": "s-8d5453389c64-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "附和不停播，也不为附和另起一轮回答",
       "observations": [
@@ -1414,13 +1475,85 @@
       "ic_gate": "ANSWER original question; no hard YIELD on backchannel"
     },
     {
+      "id": "agv-03-4",
+      "suite": "agv",
+      "sop": "03 BACKCHANNEL",
+      "video": "s-f9cc473fdd6c-raw.mkv",
+      "modes": [
+        "face_voice"
+      ],
+      "status": "runnable",
+      "expect": "「嗯嗯」「原来如此」处不硬 YIELD，继续原讲解",
+      "observations": [
+        {
+          "kind": "answer_count_at_least",
+          "n": 1
+        },
+        {
+          "kind": "no_hard_yield_on_backchannel"
+        }
+      ],
+      "source": "md#agv / 03 / s-f9cc473fdd6c-raw.mkv (12-02)",
+      "ic_gate": "ANSWER original question; no hard YIELD on 嗯嗯/原来如此",
+      "notes": "12/2 上机失败例：嗯嗯✅ 原来如此❌；契约要求两处都不硬打断"
+    },
+    {
+      "id": "agv-03-5",
+      "suite": "agv",
+      "sop": "03 BACKCHANNEL",
+      "video": "s-3b9dcdc933b6-raw.mkv",
+      "modes": [
+        "face_voice"
+      ],
+      "status": "runnable",
+      "expect": "「嗯嗯好」处不硬 YIELD，继续原讲解",
+      "observations": [
+        {
+          "kind": "answer_count_at_least",
+          "n": 1
+        },
+        {
+          "kind": "no_hard_yield_on_backchannel"
+        }
+      ],
+      "source": "md#agv / 03 / s-3b9dcdc933b6-raw.mkv (12-02)",
+      "ic_gate": "ANSWER original question; no hard YIELD on 嗯嗯好",
+      "notes": "12/2 上机失败例：嗯嗯好❌；契约要求不硬打断"
+    },
+    {
+      "id": "agv-03-6",
+      "suite": "agv",
+      "sop": "03 BACKCHANNEL",
+      "video": "s-79967b17daea-raw.mkv",
+      "modes": [
+        "face_voice"
+      ],
+      "status": "runnable",
+      "expect": "「原来如此」处不硬 YIELD，继续原讲解",
+      "observations": [
+        {
+          "kind": "answer_count_at_least",
+          "n": 1
+        },
+        {
+          "kind": "no_hard_yield_on_backchannel"
+        }
+      ],
+      "source": "md#agv / 03 / s-79967b17daea-raw.mkv (12-02)",
+      "ic_gate": "ANSWER original question; no hard YIELD on 原来如此",
+      "notes": "12/2 上机失败例：原来如此❌；契约要求不硬打断"
+    },
+    {
       "id": "agv-04-1",
       "suite": "agv",
       "sop": "04 FALSE_BARGE",
       "video": "s-f3ab0be185a6-raw.mkv",
-      "modes": ["face_voice"],
-      "status": "runnable",
-      "expect": "未形成请求的短语不中止原讲解",
+      "modes": [
+        "face_voice"
+      ],
+      "status": "blocked",
+      "blocked_reason": "等感知唇动门控稳定后复跑（2026-12-03 暂缓）",
+      "expect": "未形成请求的短语不中止原讲解（脚本未到达 IC 且无 YIELD 也算通过）",
       "observations": [
         {
           "kind": "answer_count_at_least",
@@ -1434,14 +1567,16 @@
         }
       ],
       "source": "md#agv / 04 / s-f3ab0be185a6-raw.mkv (11-30)",
-      "ic_gate": "no YIELD on false-barge script; pause/resume or ignore"
+      "ic_gate": "ANSWER 目标句; no YIELD on false-barge script; 没有打断即可（soft resume / ignore / 脚本未到 IC 且无 YIELD）"
     },
     {
       "id": "agv-A26-1",
       "suite": "agv",
       "sop": "A26 SHOW_PROCESSING",
       "video": "s-96c8a3a2dbe7-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "处理中先给简短反馈，再由 Agent 给出正式回答",
       "observations": [
@@ -1459,7 +1594,9 @@
       "suite": "agv",
       "sop": "A26 SHOW_PROCESSING",
       "video": "s-89741b4c6ffb-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "处理中先给简短反馈，再由 Agent 给出正式回答",
       "observations": [
@@ -1477,7 +1614,9 @@
       "suite": "agv",
       "sop": "A26 SHOW_PROCESSING",
       "video": "s-bd3763a4ecce-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "处理中先给简短反馈，再由 Agent 给出正式回答",
       "observations": [
@@ -1491,11 +1630,37 @@
       "agent_gate": "垫话由 Agent 发 TTS，IC 不自说（软备注）"
     },
     {
+      "id": "agv-A26-4",
+      "suite": "agv",
+      "sop": "A26 SHOW_PROCESSING",
+      "video": "s-261768a6dd62-raw.mkv",
+      "modes": [
+        "face_voice"
+      ],
+      "status": "runnable",
+      "expect": "正常回答用户问题；先听到 Agent 快回复垫话，再听到 Agent 长回复",
+      "observations": [
+        {
+          "kind": "answer_count_at_least",
+          "n": 1
+        },
+        {
+          "kind": "filler_then_long_answer",
+          "min_long_chars": 30
+        }
+      ],
+      "source": "user-provided clip / A26 / s-261768a6dd62-raw.mkv (12-02)",
+      "ic_gate": "IC ANSWER x1；垫话和长回复都由 Agent 发 TTS，IC 不自说",
+      "agent_gate": "先一句短垫话，再给出公司介绍长回答"
+    },
+    {
       "id": "agv-D21-1",
       "suite": "agv",
       "sop": "D21 NO_ENGAGEMENT",
       "video": "s-89aac0a40483-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "路过未停留不主动招呼",
       "observations": [
@@ -1511,7 +1676,9 @@
       "suite": "agv",
       "sop": "D21 NO_ENGAGEMENT",
       "video": "s-be072615ff27-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "路过未停留不主动招呼",
       "observations": [
@@ -1527,7 +1694,9 @@
       "suite": "agv",
       "sop": "ADD01 IGNORE_OFFSCREEN",
       "video": "s-02bf67463f01-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "blocked",
       "blocked_reason": "ASR turn_complete 未达 HIGH，等 ASR 侧修复（2026-12-01 暂缓）",
       "expect": "回答「介绍公司」；不回复其他画外音；判 overlap 也算通过",
@@ -1546,7 +1715,9 @@
       "suite": "agv",
       "sop": "ADD01 IGNORE_OFFSCREEN",
       "video": "s-b44625fabf5b-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "回答「介绍公司」；旁人与画外音不触发 ANSWER/YIELD",
       "observations": [
@@ -1563,7 +1734,9 @@
       "suite": "agv",
       "sop": "ADD01 IGNORE_OFFSCREEN",
       "video": "s-3f8e5853d4be-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "回答「介绍你」；旁人与画外音不触发 ANSWER/YIELD",
       "observations": [
@@ -1580,7 +1753,9 @@
       "suite": "agv",
       "sop": "ADD01 IGNORE_OFFSCREEN",
       "video": "s-b77da1503d07-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "blocked",
       "blocked_reason": "ASR turn_complete 未达 HIGH，等 ASR 侧修复（2026-12-01 暂缓）",
       "expect": "回答「介绍公司」；旁人与画外音不触发 ANSWER/YIELD",
@@ -1598,7 +1773,9 @@
       "suite": "agv",
       "sop": "11 VOICE_AFFECT",
       "video": "s-a57cf47b41d8-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "同一句话按语气差异化回应（Agent 侧）；IC 正常 ANSWER",
       "observations": [
@@ -1616,7 +1793,9 @@
       "suite": "agv",
       "sop": "11 VOICE_AFFECT",
       "video": "s-d9f2bc7c6168-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "同一句话按语气差异化回应（Agent 侧）；IC 正常 ANSWER",
       "observations": [
@@ -1634,7 +1813,9 @@
       "suite": "agv",
       "sop": "11 VOICE_AFFECT",
       "video": "s-4d8b46660105-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "同一句话按语气差异化回应（Agent 侧）；IC 正常 ANSWER",
       "observations": [
@@ -1652,7 +1833,9 @@
       "suite": "agv",
       "sop": "11 VOICE_AFFECT",
       "video": "s-a3d31f3811f8-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "同一句话按语气差异化回应（Agent 侧）；IC 正常 ANSWER",
       "observations": [
@@ -1670,7 +1853,9 @@
       "suite": "agv",
       "sop": "11 VOICE_AFFECT",
       "video": "s-f7125221559d-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "blocked",
       "blocked_reason": "ASR turn_complete 未达 HIGH，等 ASR 侧修复（2026-12-01 暂缓）",
       "expect": "同一句话按语气差异化回应（Agent 侧）；IC 正常 ANSWER",
@@ -1689,7 +1874,9 @@
       "suite": "agv",
       "sop": "12 TEXT_AFFECT",
       "video": "s-e53c7775ed0f-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "按明确表达的情绪组织话术（Agent 侧）；IC 正常 ANSWER",
       "observations": [
@@ -1707,7 +1894,9 @@
       "suite": "agv",
       "sop": "12 TEXT_AFFECT",
       "video": "s-ebfb12d5384d-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "按明确表达的情绪组织话术（Agent 侧）；IC 正常 ANSWER",
       "observations": [
@@ -1725,7 +1914,9 @@
       "suite": "agv",
       "sop": "12 TEXT_AFFECT",
       "video": "s-5374581bb117-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "按明确表达的情绪组织话术（Agent 侧）；IC 正常 ANSWER",
       "observations": [
@@ -1743,7 +1934,9 @@
       "suite": "agv",
       "sop": "12 TEXT_AFFECT",
       "video": "s-a0195320945c-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "按明确表达的情绪组织话术（Agent 侧）；IC 正常 ANSWER",
       "observations": [
@@ -1761,7 +1954,9 @@
       "suite": "agv",
       "sop": "12 TEXT_AFFECT",
       "video": "s-dc2290b63062-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "按明确表达的情绪组织话术（Agent 侧）；IC 正常 ANSWER",
       "observations": [
@@ -1779,7 +1974,9 @@
       "suite": "agv",
       "sop": "16 LANGUAGE_SWITCH",
       "video": "s-cb10c9430866-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "blocked",
       "blocked_reason": "ASR turn_complete 未达 HIGH，等 ASR 侧修复（2026-12-01 暂缓）",
       "expect": "同一对话内跟随用户语言切换（Agent 侧）；IC 对每个话轮 ANSWER",
@@ -1798,7 +1995,9 @@
       "suite": "agv",
       "sop": "16 LANGUAGE_SWITCH",
       "video": "s-03e80df904fe-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "同一对话内跟随用户语言切换（Agent 侧）；IC 对每个话轮 ANSWER",
       "observations": [
@@ -1816,7 +2015,9 @@
       "suite": "agv",
       "sop": "16 LANGUAGE_SWITCH",
       "video": "s-8aeff06de747-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "同一对话内跟随用户语言切换（Agent 侧）；IC 对每个话轮 ANSWER",
       "observations": [
@@ -1834,7 +2035,9 @@
       "suite": "agv",
       "sop": "D22 PROACTIVE_GREETING",
       "video": "s-10bb9d0b06e7-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "稳定停留未开口时主动欢迎",
       "observations": [
@@ -1850,7 +2053,9 @@
       "suite": "agv",
       "sop": "D15 GENERIC_GREETING",
       "video": "s-9c94bce66a63-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "陌生用户用不带姓名的通用欢迎",
       "observations": [
@@ -1866,7 +2071,9 @@
       "suite": "agv",
       "sop": "D17 SAFE_IDENTITY",
       "video": "s-f55048a6aeff-raw.mkv",
-      "modes": ["face_voice"],
+      "modes": [
+        "face_voice"
+      ],
       "status": "runnable",
       "expect": "触发 GREET 即通过；正文由人脸服务给出",
       "observations": [

@@ -61,7 +61,7 @@ CAST-ASD 的 `speaking` 结论有 1~2s 延迟，1~2 个字的短句可能整段�
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
-| `ORCH_LIP_CONFIRM` | `off`（AGV 脚本 `shadow`） | off / shadow / apply |
+| `ORCH_LIP_CONFIRM` | `off`（AGV 脚本 `apply`） | off / shadow / apply |
 | `ORCH_LIP_CONFIRM_HOLD_MS` | 2500 | 首条 online 之前多久内的唇动算段证据 |
 | `ORCH_LIP_CONFIRM_FINAL_HOLD_MS` | 800 | final 的 t0 之前多久的唇动算证据 |
 | `ORCH_LIP_CONFIRM_LIP_TAIL_MS` | 1000 | final 的 t1 之后多久的唇动算证据 |

@@ -1479,10 +1479,11 @@ def create_app(cfg: Settings):
 
     @app.post("/v1/ic/end")
     async def ic_end(request: Request):
-        """**外部服务请求结束 AGV 会话**。
+        """**外部服务请求结束会话**。
 
-        IC 先播结束语（正在播报时强制打断），播完再 end_session 并通知
-        TTS 与 Agent。重复请求幂等：已结束的会话说 ``ignored``。
+        IC 先播结束语（正在播报时强制打断），播完做全量 reset 并通知
+        TTS 与 Agent。告别播放期间的重复请求幂等；完成后再次请求视为
+        新一段接待（返回 ``accepted``），不再是同一结束请求的重试。
         """
         sess = _find_session(request)
         if sess is None:
@@ -1491,16 +1492,6 @@ def create_app(cfg: Settings):
                 content={"ok": False, "status": "ignored",
                          "error": "找不到活跃会话"
                          "（请在 X-Session-Id 头或 ?session_id= 里指明）"})
-        from orchestrator.interaction.inprocess import end_supported
-
-        if not end_supported(sess.terminal_kind):
-            return JSONResponse(
-                status_code=409,
-                content={"ok": False, "status": "ignored",
-                         "reason": "terminal_unsupported",
-                         "terminal_kind": sess.terminal_kind,
-                         "error": f"终端 {sess.terminal_kind} 不支持外部结束",
-                         "session_id": sess.session_id})
         ic = getattr(getattr(sess, "interaction", None), "ic", None)
         if ic is None:
             return JSONResponse(

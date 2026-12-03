@@ -56,8 +56,8 @@ def normalize_agent_status(raw):
     return None
 
 
-def agent_patch_kwargs(status=None, session_end_pending=None) -> dict:
-    """把 `apply_agent` 的两个入参归一成 `Engine.apply_agent` 的 kwargs。
+def agent_patch_kwargs(status=None) -> dict:
+    """把 `apply_agent` 的入参归一成 `Engine.apply_agent` 的 kwargs。
 
     语义与 proto 的 `ApplyAgent` 逐字对齐：**省略（None）= 不改该字段**。
     非法 status 归一为「不改」而不是抛 —— 一个坏字段不该把整次写入打掉。
@@ -73,6 +73,4 @@ def agent_patch_kwargs(status=None, session_end_pending=None) -> dict:
                 "（合法值 IDLE/BUSY/PENDING_ANNOUNCE，大小写不限）", status)
         else:
             kwargs["status"] = norm
-    if session_end_pending is not None:
-        kwargs["session_end_pending"] = bool(session_end_pending)
     return kwargs

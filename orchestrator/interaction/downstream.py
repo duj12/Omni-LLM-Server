@@ -550,8 +550,7 @@ class InteractionDownstream:
                 kind = event.get("type")
                 if kind == "agent.state" and self.agent.is_current(event):
                     self.agent.observe_status(event.get("ci"), event.get("epoch"), event.get("status"))
-                    self.ic.apply_agent(status=event.get("status"),
-                                        session_end_pending=event.get("session_end_pending"))
+                    self.ic.apply_agent(status=event.get("status"))
                 elif kind == "agent.text" and self.agent.is_current(event, text=True):
                     if event["kind"] == "feedback":
                         key = (event["ci"], event["stream_id"])
@@ -570,27 +569,26 @@ class InteractionDownstream:
                 elif kind in ("agent.error", "agent.disconnect"):
                     self._feedback.clear()
                     if kind == "agent.disconnect" or self.agent.is_current(event):
-                        self.ic.apply_agent(status="IDLE", session_end_pending=False)
+                        self.ic.apply_agent(status="IDLE")
                         actions.append(Cancel(reason="agent_disconnect" if kind == "agent.disconnect" else "agent_error"))
                     logger.warning("[%s] %s: %s", self.session_id, kind, event.get("error"))
                 elif kind == "agent.ack" and not event.get("accepted"):
                     if (event.get("act") == "ANSWER" and event.get("action_type") in (None, "answer")
                             and self.agent.is_current(event)):
-                        self.ic.apply_agent(status="IDLE", session_end_pending=False)
+                        self.ic.apply_agent(status="IDLE")
                         actions.append(Cancel(reason="agent_rejected"))
                     logger.warning("[%s] Agent rejected action: %s", self.session_id, event.get("reason"))
                 # done is only a generation terminal, never a playback observation.
         return actions
 
-    def apply_agent(self, status: Optional[str] = None,
-                    session_end_pending: Optional[bool] = None) -> None:
+    def apply_agent(self, status: Optional[str] = None) -> None:
         """把宿主接收并过滤后的 Agent 状态投影到本会话的本地 IC。
 
         省略字段保持原值；播放事实由宿主真实播放回执单独回写。
         """
-        self.ic.apply_agent(status=status, session_end_pending=session_end_pending)
-        logger.info("[%s] Agent → IC: apply_agent(status=%s end_pending=%s)",
-                    self.session_id, status, session_end_pending)
+        self.ic.apply_agent(status=status)
+        logger.info("[%s] Agent → IC: apply_agent(status=%s)",
+                    self.session_id, status)
 
     @property
     def available(self) -> bool:
@@ -1270,8 +1268,15 @@ class InteractionDownstream:
         blocks = self._ic_snapshot_blocks()
         if self._on_action is not None and self._should_report(atype, sop, blocks):
             try:
+                # ANSWER 的证据在 `transcript`（可能来自冻结的待回答话轮），
+                # 不在 `text`。事件记录要带它，否则 scorer 只能读到当下
+                # 已被新 partial 覆盖的转写（A06-1：答的是「介绍一下」，
+                # 记录里却成了「这」）。
+                report_text = getattr(action, "text", None)
+                if report_text is None and atype == "ANSWER":
+                    report_text = getattr(action, "transcript", None)
                 ok = self._on_action(
-                    atype, sop, getattr(action, "text", None), state=blocks)
+                    atype, sop, report_text, state=blocks)
             except Exception:  # noqa: BLE001
                 ok = False
             if ok is False:

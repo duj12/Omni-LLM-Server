@@ -354,12 +354,11 @@ async def test_actual_agent_error_and_rejected_answer_clear_projection():
             out.clear()
             # Deliberately violate the high-water mark to exercise a real server rejection.
             value.agent._epoch -= 1
-            value.ic.apply_agent(status="BUSY", session_end_pending=True)
+            value.ic.apply_agent(status="BUSY")
             value.ic.engine.agent_sink.on_answer(identity_id=None, display_name=None, transcript="rejected-stale")
             pump()
             await wait_for(lambda: (pump() and any(isinstance(x, Cancel) and x.reason == "agent_rejected" for x in out)))
             assert value.ic.engine.state.agent.status.value == "idle"
-            assert value.ic.engine.state.agent.session_end_pending is False
         finally:
             await asyncio.to_thread(value.agent.close)
             value.ic.close()
@@ -415,25 +414,23 @@ def test_cancelled_turn_discards_queued_and_late_busy_state():
         value._feedback[(first.ci, "partial-feedback")] = "未完成片段"
         value._events.put(("action", {"type": "yield"}))
         value._events.put(("agent", {"type": "agent.state", "ci": first.ci, "epoch": first.epoch,
-                                      "revision": revision, "status": "BUSY", "session_end_pending": True}))
+                                      "revision": revision, "status": "BUSY"}))
         value._drain_events()
         assert value._feedback == {}
         assert value.ic.engine.state.agent.status.value == "idle"
-        assert value.ic.engine.state.agent.session_end_pending is False
         captured = []
         value.agent._on_event = captured.append
         value.agent._call = iter([
             pb.AgentEvent(session_id=value.session_id, ci=first.ci, epoch=first.epoch,
                           act=pb.AgentAction.ANSWER,
-                          state=pb.AgentState(status=pb.AgentState.BUSY, session_end_pending=True)),
+                          state=pb.AgentState(status=pb.AgentState.BUSY)),
             pb.AgentEvent(session_id=value.session_id, ci=first.ci, epoch=first.epoch,
                           act=pb.AgentAction.ANSWER,
-                          state=pb.AgentState(status=pb.AgentState.IDLE, session_end_pending=False)),
+                          state=pb.AgentState(status=pb.AgentState.IDLE)),
         ])
         value.agent._receive()
         states = [event for event in captured if event["type"] == "agent.state"]
         assert len(states) == 1 and states[0]["status"] == "IDLE"
-        assert states[0]["session_end_pending"] is False
         assert value.agent._failed and value.agent._queue.get_nowait() is None
         value.agent._call = None
     finally:

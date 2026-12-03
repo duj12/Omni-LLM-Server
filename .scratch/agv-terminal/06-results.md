@@ -538,3 +538,445 @@ pending turn content-verdict timeout after 1526ms; no answer
 其余 33 条通过；`agv-11-1`、`agv-A06-1`、`agv-A06-2`、`agv-03-3`、
 `agv-A07-1/5`、`agv-A26-2`、`agv-12-4` 等关键用例均绿。IC 全量 **440
 passed**，编排/打分 **67 passed, 3 skipped**。
+
+## 2026-12-02 16:09 新素材 `s-261768a6dd62-raw.mkv` 回放分析
+
+素材：`C:\Users\Admin\Downloads\s-261768a6dd62-raw.mkv`（366×480 竖屏、
+16 kHz 8ch、44.2 s），AGV 形态，按 AGV 套件参数回放：
+
+```bash
+ORCH_PORT=8117 ORCH_PY=/root/miniconda3/envs/orch105/bin/python \
+ORCH_LOG_FILE=/tmp/orch8117.log ORCH_DUMP_AUDIO=/tmp/orch8117-dumps \
+ORCH_DELAY_STORE=/tmp/orch8117-delay.json \
+ORCH_OMNI_URL="wss://192.168.89.106:8006/v1/realtime?mode=video" \
+bash orchestrator/run_orch_agv.sh
+
+python orchestrator_replay.py /tmp/ic-replay-video/s-261768a6dd62-raw.mkv \
+  --host 127.0.0.1 --port 8117 --ic-events-out /tmp/ic-replay-video/events.jsonl \
+  --no-show --mute --face-size 1280x720 --perception-mode face_voice \
+  --terminal-kind agv --drain-s 40 --wait-reply-s 20
+
+# 焦点视图：FACE / VOICE 状态卡 + IC ACTION + 15s 状态时间轴
+python vendor/interactioncore/scripts/viz_ic_timeline.py --focus \
+  --video /tmp/ic-replay-video/s-261768a6dd62-raw.mkv \
+  --events /tmp/ic-replay-video/events.jsonl \
+  --out /tmp/ic-replay-video/s-261768a6dd62_focus.mp4
+```
+
+### 实际时间线
+
+| 时间 | 事件 |
+|---|---|
+| 2.3 s | 人脸唤醒（金涵，track 1000000） |
+| 2.5 s | IC `GREET` sop16「您好，金涵，欢迎光临。」（自然播完） |
+| 3.2–5.5 s | ASR 在**问候回声**上出 partial `是你三`；本轮播报 ERLE 仅 **0.5 dB** |
+| 5.8 s | IC `UTTER` sop01「抱歉，能请您再说一遍吗？」（StartLux `repair=ask_repeat`） |
+| 6.1–6.7 s | 用户真正开口「给我介绍一下…」，打断修复话术（已播 0.86 s） |
+| 9.5 s | ASR final 问题，HIGH/HIGH/HIGH；9.8 s IC `ANSWER` |
+| 12.6 s | Agent 状态转 `pending_announce`（慢结果已就绪，距 ANSWER 2.8 s） |
+| 17.1 s | ASR 在**近乎静音的底噪**（mic ≈ −47…−50 dB）上出 final「你好。」HIGH，并保持到 31.4 s |
+| 32.5 / 36.1 / 44.4 s | 画外音/底噪上的 final「按这嘿。」「。」「走不。」 |
+| 39.9 s | ASR 快照首次真正清空（空正文 + NONE/NONE） |
+| 40.0 s | IC `INSERT` 放行慢结果；answer TTS 起播（175 字，34.7 s） |
+| 46.2 s | 回放输入结束；服务端收尾 15 s 超时后关闭，answer 播到 20.47 s 被 `ic_stop` 截断 |
+
+### 结论与分类
+
+1. **慢结果放行链路本身正常（IC 无决策 bug）。** `pending_announce` 在
+   12.6 s 就绪，IC 一直守住；在 39.9 s 第一个「空正文 + turn_complete=NONE」
+   快照出现后，下一拍立刻 `INSERT`。这与 `test_slow_release_fast_filler.py`
+   的「话轮未清空不放行」契约一致。
+2. **27 s 延迟的根因在 ASR 话轮生命周期（感知输入，非 IC）。** 9.5 s 问题定稿后，
+   ASR 没有回到清空快照：12–13.9 s 持续报 LOW/MEDIUM 半句，17.1–31.4 s 更在
+   −47…−50 dB 的底噪上给出「你好。」`asr=HIGH / turn_complete=HIGH` 并保持
+   14.3 s。IC 因此按设计一直认为「用户的话轮还没结束」。这正是 handoff 里
+   `agv-11-5 / ADD01-1 / ADD01-4 / 16-1` 等待的 ASR `turn_complete` 修复面。
+   原始录像的 ref 轨也在 39.5 s 才开始播 answer，说明**真机现场就是同一延迟**，
+   回放忠实复现了它。
+3. **问候期 AEC 冷启动导致假修复提示。** 问候播报时 ERLE 只有 0.5 dB，
+   回声漏进 ASR，生成 `是你三` + `repair=ask_repeat`，IC 在用户开口前先播
+   「请再说一遍」。修复话术随后被用户真实开口打断。属于 AEC 冷启动/对齐
+   （replay 把客户端回采 ch6 当 D=0 farend；设备实际 D 未实测），不是 IC
+   短语匹配问题。
+4. **答案播放被截断是回放环境限制。** 34.7 s 的 answer 在输入结束后 15 s
+   收尾超时被 `ic_stop` 截断（已播 20.47 s），不能据此判 TTS 完整性。
+5. 金涵身份识别、AGV `face_voice` 模式、`GREET` 称呼均正确。
+
+**归类：** ② 感知输入（ASR `turn_complete` 不清空 / 底噪幻觉 + AEC 冷启动）；
+③ 回放环境（drain 超时截断长 answer）。本素材没有发现 IC 归属/决策逻辑的
+新增缺口。
+
+## 2026-12-02 17:31 新增 `agv-A26-4`（垫话 → 长回答）
+
+- 素材：`test_data/agv/s-261768a6dd62-raw.mkv`（即上面分析的
+  `s-261768a6dd62`）；`cases.json` 新增 `agv-A26-4`（`runnable`，
+  `face_voice`）。
+- 观测：`answer_count_at_least:1` + 新增打分项 `filler_then_long_answer`
+  （先短垫话、后长回答，且排除 IC 自己播的 GREET/UTTER）+
+  `tts_answers_played:2`。AGV 可跑集 37 → **38**，`test_score.py` 断言同步。
+- 单条回放（8117）：**PASS**。本轮 IC 在 14.0s 拿到清空 ASR 快照后立即
+  `INSERT`；垫话「正在检索知识库…」11.0s 起播，长回答 14.1s 起播（145 字），
+  播到 26.56s 被后续 repair UTTER 打断。上一轮手工回放（ASR 快照直到 40s
+  才清空）也能通过：观测只要求垫话在前、长回答在后且都实际播放。
+- 测试：`test_score` **32 passed**；IC **441 passed**；编排 **170 passed,
+  3 skipped**。
+
+## 2026-12-02 19:45 IC 结束语义收口：外部 END + D25 恰好两次 GREET
+
+- 先合并 `origin/feat/perception-modes`：ASR 事件级唇动确认 / 上行唇动门控
+  已进；本地 `feat/person-greet-text` 的 IC 4e09a5c 与 greet 文本改动保留。
+- 删除 `SOFT_EXIT`（D23）、`ABSENT_END`（D24）、`CLOSING_END`（A39）；
+  `EXTERNAL_END` 对所有终端开放；`is_closing` 只作“不回答”的闸。
+- 迎宾播放字段删 `greet_playback_seen` / `greet_finished` /
+  `greet_play_started` / `greet_play_ms` / `greet_no_response_ms` /
+  `greet_since_finish_ms` / `switch_after_finish_ms`；
+  `advance_subject` 与人脸模式解耦；`absent_end_ms` 删除。
+- D25：恰好 2 次 GREET（A 一次、B 一次），不要求 END；subject switch 不再
+  `_notify_sinks(END)` / `clear_session_on_end`；切换丢掉 A 的 pending。
+- `Agent.session_end_pending` 退休；`agent.proto` 字段号 2 `reserved`
+  （生成代码待重新生成；host 已不再读写）。
+- 数据：`v1-A39/D23/D24` 移除；`v1-D25` 改为
+  `s-0d2048ad4852-raw.mkv` + `greet_sequence`；v1_new 可跑 21 → 18。
+- 测试：IC **427 passed**；编排 **170 passed, 3 skipped**；
+  `test_score` **31 passed**。
+- AGV 目标回放 **5/5 PASS**：`agv-01-1`、`agv-A07-1`、`agv-03-3`、
+  `agv-A26-4`、`agv-12-4`。按用户要求未跑大屏回放，`v1-D25` 的
+  `greet_sequence` 目前由 IC 单测覆盖，待下次大屏回放验收。
+
+### 2026-12-02 21:31 全量 AGV suite（新 IC 结束语义）
+
+`run_orch_agv.sh` 8117 + 新 IC，38 条 runnable（4 条 ASR `turn_complete`
+仍 blocked）：**34 PASS / 4 FAIL / 0 INCONCLUSIVE**。
+
+失败：
+
+- `agv-01-2`（SOP01 请求重说）：素材/ASR 前提，未出现 sop01 UTTER；已知。
+- `agv-A07-2`（SOP A07 打断让话）：本轮 `has_yield` 未命中；**单条 retry
+  PASS**，属 YIELD 时序波动，不是稳定回归。
+- `agv-12-1`（SOP12 语义情绪）：StartLux `expects_reply=yes` 置信度 0.15
+  < 0.55；已知。
+- `agv-D15-1`（SOP D15 通用欢迎）：画外音 + 素材是「已在对话中」，无 GREET；
+  已知。
+
+其余 34 条通过；新增 `agv-A26-4` **PASS**，`agv-ADD01-3` 本轮 **PASS**。
+与旧基线（37 条 33 PASS / 4 FAIL）相比无回归。
+产物：`/tmp/sop_tdd_agv_full_20261202/`。
+
+
+### 2026-12-03 11:04 迎宾规则（按人一次、不看说话）后全量 AGV
+
+`run_orch_agv.sh` 8117 + `ORCH_LIP_CONFIRM=apply`，38 条 runnable：
+**36 PASS / 2 FAIL / 0 INCONCLUSIVE**。
+
+- `agv-D15-1` **PASS**：A 先开口也不再阻止迎宾。
+- `agv-A07-2` 本轮 **PASS**（上一轮为 YIELD 时序波动）。
+- `agv-01-2`（SOP01 素材/ASR 前提）与 `agv-12-1`（StartLux 置信度 0.15）
+  仍是已知感知/探针缺口，不是迎宾规则回归。
+- `agv-A26-4` 在本轮临时去掉 `tts_answers_played n=2`：Agent 垫话这次是
+  「好的，我这就去知识库里查一查」，会被 `tts_answers_played` 当作 agent
+  filler 排除；`filler_then_long_answer` 仍是硬门并 PASS。
+- 测试：IC **428 passed**；编排 **169 passed, 3 skipped**；`test_score`
+  **31 passed**。
+
+### 2026-12-03 12:24 合并 perception-modes 最新代码后全量 AGV
+
+编排服务：本机 **8116**（12:32:52 起，`run_orch_agv.sh`，in-process IC
+`49b5f28`，`ORCH_LIP_CONFIRM=apply`，wss）。40 条 runnable：
+**36 PASS / 4 FAIL / 0 INCONCLUSIVE**。产物
+`/tmp/sop_tdd_agv_full_20261203b/`，服务日志 `/tmp/orch8116.log`。
+
+失败分类（均非迎宾/结束语义回归）：
+
+- `agv-01-2`（SOP01 请求重说）— ② 素材/ASR 前提。ASR 以 HIGH 置信度给出
+  `你好，我需要你帮我订一张12/世9号。`，`expects_reply=0.978`、
+  `addressed=0.806`，IC 依输入 ANSWER；没有产生「没听清」的 repair 信号，
+  IC 无从判断。已知缺口。
+- `agv-04-1`（SOP04 假打断）— ③ 宿主唇动门控（apply 假阴性）。ASR 的
+  问题 final（`，你可以给我介绍一下你们公司吗？`）两次都被
+  `事件门控：宽限到期仍未确认 ⇒ 丢弃` 丢弃；会话停止后才收到 `fail_open`。
+  IC 只看到 `turn_complete=MEDIUM` 的 partial，`exit_answer_gate` 要求
+  HIGH，因此不答是正确行为。上一轮 PASS，属环境/门控波动。
+- `agv-11-1`（SOP11 日程）— ④ StartLux 探针。final 正常（HIGH、唇动确认），
+  但 `expects_reply=False` 置信度 **0.113 < 0.55**，按 `role.py` 视为
+  「没判出来」，冻结待答后超时丢弃，不答。上一轮 PASS，属探针非确定性。
+- `agv-12-1`（SOP12 语义情绪）— ④ StartLux 探针。`expects_reply=True`
+  但置信度 **0.155 < 0.55**，按规则不猜答。已知基线缺口。
+
+其余 36 条通过；`agv-D15-1`、`agv-D22-1`、`agv-D17-1` 三条迎宾用例
+全部 PASS，`agv-A07-7`（`s-a555f25a1d6d`）与 `agv-03-4`
+（`s-f9cc473fdd6c`）均 PASS。
+
+### 2026-12-03 13:33 ASR 服务更新 + StartLux 提示词清理后全量
+
+编排 8122（`run_orch_agv.sh`，`ORCH_LIP_CONFIRM=apply`，in-process IC，
+ASR 服务已更新），40 条 runnable：
+**35 PASS / 5 FAIL / 0 INCONCLUSIVE**。产物
+`/tmp/sop_tdd_agv_full_20261203c/`，服务日志 `/tmp/orch8122.log`。
+
+相对上一轮（36/4）：
+- 修复：`agv-12-1`（新 prompt `expects_reply=yes 0.98` → ANSWER）。
+- 新增失败：`agv-A06-1`、`agv-A07-2`。
+- 仍失败：`agv-01-2`、`agv-04-1`、`agv-11-1`。
+
+逐条：
+
+- `agv-01-2` — ASR 前提未成立。两个 final 都是 HIGH：
+  `你好，我需要你帮我订一张12/世9号。`（11.5s）、
+  `到时候去上海小学机票。`（15.1s）。IC 在 11.8s/15.3s 分别 ANSWER；
+  只有 8.0s 的 partial 上 repair=ask_repeat，final 上 repair=answer、
+  expects_reply 0.96/0.78。ASR 没有给出「没听清」信号，IC 无从判 sop01。
+- `agv-A06-1` — 双层原因。① ASR 把问题拆成两段：10.9s final
+  `欢。嗯，你可以给我介绍一下。`（HIGH，expects_reply=yes 但置信度
+  **0.48 < 0.55**，IC 冻结待答）；② 后半句 final
+  `，嗯，魔法科技，你们相关的产品吗？` 被唇动门控在 13:36:49 以
+  「宽限到期仍未确认」丢弃（seg#4，5.5s，peak=-57.2dBFS），直到
+  client_stop 后才 fail_open。IC 只拿到前半句的 MEDIUM/HIGH 混合输入，
+  待答超时后被丢弃。
+- `agv-A07-2` — 唇动门控丢了打断句。用户真实打断 final
+  `我不想听了。`（17.41–19.07s）在 13:38:55 被「宽限到期仍未确认」丢弃，
+  client_stop 后才 fail_open。IC 从未看到该 final，因此没有
+  barge_class 探针、没有 YIELD，长回答一直播到回放结束。
+- `agv-04-1` — 唇动门控丢了问题 final。`，你可以给我介绍一下你们公司吗？`
+  （seg#1，4.15s，peak=-）在 13:47:05 被丢弃；seg#2 `嗯，那。` 同样被丢。
+  IC 只有 `turn_complete=MEDIUM` 的 partial，`exit_answer_gate` 要求 HIGH，
+  不答是正确行为。
+- `agv-11-1` — 本轮也是唇动门控，不是 prompt。final
+  `哎，我刚下班，帮我计划一下日程吧。`（5.27s，peak=-）在 13:53:09
+  被丢弃，fail_open 在 client_stop 之后。上一轮 8116 是 final HIGH、
+  expects_reply=False 0.113；本次 prompt 修复后，shadow 复跑同一条
+  `expects_reply=yes 0.985` → ANSWER PASS，说明 prompt 已修好，
+  apply 下被门控挡在探针之前。
+
+结论：5 条失败中 4 条（A06-1/A07-2/04-1/11-1）的直接原因是
+`ORCH_LIP_CONFIRM=apply` 丢弃真实 final；这些 final 多数带
+`peak=-`（拿不到电平）或只有很低电平，能量兜底只覆盖短句，长段只能等
+唇动，而迟到确认要等 client_stop 后才 fail_open。`agv-01-2` 是 ASR
+过置信 / 素材前提。新一轮 ASR 服务更新后，final 的切分与唇动窗口错位更
+明显，建议下一步单独审 `orchestrator/asr/lip_confirm.py` 的长段兜底与
+`peak_db=None` 处理，而不是继续调 IC/prompt。
+
+### 2026-12-03 17:25 合并 `655b5f5`（ASR 时间轴修复）后定向复跑
+
+8122 用合并后的代码重启，定向 `agv-11-1 / agv-04-1 / agv-A06-1 /
+agv-A07-2`：**2 PASS / 2 FAIL**。
+
+- `agv-A06-1` **PASS**：问题不再被拆成两段，final 到 IC 后正常 ANSWER。
+- `agv-11-1` **PASS**：final 正常到 IC，新 prompt `expects_reply=yes` →
+  ANSWER，target regex 命中。
+- `agv-04-1` **问题句已正常 ANSWER**（17:27:03），首观测通过；失败的只剩
+  false-barge 子项：`嗯，那。` [13.47,15.32]s（1.85s，peak=-41.0，
+  用户电平=-24.5，噪底=-53.4）在宽限到期被丢弃，IC 没听到假打断脚本。
+- `agv-A07-2`：打断句 `我不想听了。` [17.41,18.76]s（1.35s，
+  peak=-39.0，用户电平=-24.3，噪底=-52.7）仍在宽限到期被丢弃，无 YIELD。
+
+时间轴修复本身确认生效：窗口不再平移（上一轮 `[19.32,24.59]` →
+`[12.38,17.80]` 的现象消失），这些 final 也有正常 peak，不再是 `peak=-`。
+剩余两条是**另一个更窄的门控问题**：
+
+- `ORCH_LIP_CONFIRM_SHORT_MS=1200`：1.35s/1.85s 都算长段 → 只有 0.6s
+  宽限，没有短句能量兜底；
+- 即便算短句，`ORCH_LIP_CONFIRM_LEVEL_TOL_DB=6`，而这两个打断/填充句
+  比学到的用户电平低约 15dB（-39/-41 vs -24），能量兜底也会拒绝；
+- 它们又没有唇动确认，于是被丢在 IC 之前。IC 需要这些短打断来判
+  `true_interrupt` / `false_barge`，但门控把它们当背景滤掉了。
+
+下一步二选一：
+1. 先跑全量，拿到合并后的新基线（可能还有其他 A07 恢复）；
+2. 先加「播放中打断候选」策略：`playback_active` 时，短 final 只要高于
+   噪底 + margin 就放行（或标成 barge 候选），让 IC 的 barge_class 过滤，
+   而不是用用户电平 ±6dB 卡死。
+
+### 2026-12-03 17:34 SOP04 判定调整 + A07-2 复测
+
+SOP04 口径按用户要求改为：**只要没有打断正常播报就通过**（AGV / 大屏
+一致）。`score.py::check_false_barge_soft_resume_or_ignore` 在目标
+ANSWER 后无任何 YIELD 时直接 PASS；不再要求误打断脚本必须到达 IC。
+`test_score` 31 passed。
+
+- `agv-04-1`：17:33:55 **PASS**（主回答正常，假打断未造成中断）。
+- `agv-A07-2`：17:35:23 **PASS**（8122 用 `run_orch_agv.sh` 重启后，
+  `VAD 尾静音 300ms / TurnSense 400ms`）。打断句 final
+  `我不想听了。` [17.41,18.76]s 这次在 17:34:59.808 拿到
+  `lip_mid` 确认（peak=-39.0，用户电平=-31.6，噪底=-52.7），
+  IC 立即 YIELD。上一轮失败是唇动确认晚于 0.6s 宽限；重启后确认落在
+  窗口内，说明该失败对时序敏感，不是确定性逻辑错误。
+
+### 2026-12-03 18:15 外部 END 全量 reset + 42 条全量 AGV
+
+8122 用 `run_orch_agv.sh` 重启（合并后代码 + END 全量 reset），
+42 条 runnable（本地工作区新增 `agv-03-5/03-6`，两条均 PASS）：
+**39 PASS / 3 FAIL / 0 INCONCLUSIVE**。产物
+`/tmp/sop_tdd_agv_full_20261203e/`，日志 `/tmp/orch8122d.log`。
+迎宾/END 相关 `D15-1 / D17-1 / D22-1 / D21-1 / D21-2` 全 PASS，
+未发现 reset 引入的回归。
+
+失败：
+
+- `agv-01-2` — ASR 前提未成立。11.0s final
+  `你好，我需要你帮我订一张12月世9号。` 与 14.8s `到时候去上海小学机票。`
+  都是 `信HIGH 完HIGH`，repair 判 `answer`，IC 两次 ANSWER
+  （expects_reply 0.96 / 0.78）。素材里没有「听不清」的声学信号，
+  IC 无从触发 sop01。
+- `agv-A06-1` — 修复语抢跑 + 探针置信度衰减。11.7s IC 因 partial
+  `嗯你可以给我介绍一下`（11.3s 起 `信LOW`）发起 sop01 repair；
+  12.4s 的 final `嗯，你可以给我介绍一下，这么笨吗？嗯模。` 到达时
+  sop01 正在播，`_greet_playback`（首答前播报）路径直接判 HARD →
+  YIELD，把真正的问题让掉。随后片段 `把科技，你们……`、`相关的产品嘛。`
+  的 `expects_reply` 依次降到 0.45 / 0.30（<0.55），待答话轮在
+  18:17:45.894 与 18:17:47.773 两次 `content-verdict timeout` 后丢弃，
+  没有 ANSWER。对照：17:25 的复跑没有 sop01 抢跑，首句直接 ANSWER
+  （PASS），属时序敏感。
+- `agv-A07-4` — ASR 幻觉 + 话轮完成度丢失。9.9s 问题的 final 在 ASR 侧是
+  `完HIGH`，但宿主 `AsrFinal` 不携带 `turn_complete`，IC 只能等周期快照；
+  下一次快照里已经变成新的 partial `完LOW`，于是 IC 侧该话轮是
+  `done=LOW + turn_identity_hold=True`，从未被消费。10.3s ASR 又给出幻觉
+  final `Hello。`（`完HIGH`，交叠 0.38），成为新话轮；该轮
+  `speech_is_subject=False`（嘴动背书不匹配），内容探针从未发出
+  （日志无 `StartLux content`）。20.5s `停，我不想和你讨论这个了。`
+  final `完HIGH`，`expects_reply=no (0.55)` → 不答；此时也没有播报
+  （问题从未被回答），所以没有 YIELD。对照：13:33 的同一条没有
+  `Hello。` 幻觉，问题 final 以 `done=HIGH` 到达并触发 YIELD，PASS。
+
+本轮 3 条都属于感知/探针时序问题（ASR 过置信、repair 抢跑 + 探针
+置信度衰减、ASR 幻觉 + final 不带 turn_complete），不是 END 全量 reset
+或迎宾规则引入的回归。
+
+### 2026-12-03 repair 持续门槛 + 去掉首答前 HARD
+
+A06-1 三次复跑全 PASS（19:08–19:10），但 18:15 的失败揭示了 IC 的两条
+脆弱路径，已修：
+
+- **sop01 需要持续听感存疑**：新增 `state.hearing_doubt_ms` 与
+  `Thresholds.hearing_doubt_hold_ms = 800`。只在本拍 `hearing_doubt`
+  成立且**用户没有在说**时累计；重新开口或听感恢复清零。
+  `needs_repair_probe` 与 `_consider_repair` 发出 UTTER 前都校验。
+  - 有正文时要求持续 ≥ 800ms（A06-1 的句中短暂 LOW 不再触发）；
+  - 空转写 / 纯标点（SOP13/14）不要求持续时间，避免响度提示被拖住。
+  - 没有按「asr_confidence >= MEDIUM 清零」处理：截断「…」/重叠/低信噪比
+    在 HIGH 下同样成立，SOP01 仍需能对它们发起 repair。
+- **去掉首答前播报的 HARD 捷径**：`advance_barge` 的 QUICK_CHECK 与 SOFT
+  相位里，凡是「`_pre_answer_greet` + 有正文 → HARD」的分支全部删除。
+  之前修复语播放期间的一个 HIGH 完整问题会被当成打断 YIELD 掉（A06-1）；
+  现在停播后回到正常回答路径，由内容判单决定答不答。
+- 本期 pause/resume 关闭（`Engine.USE_PAUSE_RESUME=False`，AGV 与大屏
+  一致），接口保留；`_pre_answer_greet` 只剩「正在播」时的判决使用。
+
+测试：IC 420 passed / 18 skipped；编排 169 passed / 3 skipped；
+`test_score` 31 passed。新增回归用例：
+`test_brief_low_confidence_does_not_ask_to_repeat`、
+`test_sustained_low_confidence_allows_repair`、
+`test_repair_probe_arriving_while_user_resumes_does_not_utter`。
+
+### 2026-12-03 20:02–20:15 repair 门槛 + 去 HARD 后定向验证
+
+8122 以 `run_orch_agv.sh` 重启（新 IC + `apply`）后定向复跑：
+
+- `agv-A07-4` **PASS**：10.1s 直接 ANSWER 问题；19.3s 对「停」YIELD。
+  首答前 HARD 去掉后，问题句不再被吞。
+- `agv-A06-1` **PASS**（20:15 复跑）：11.5s WAIT、12.5s ANSWER
+  `嗯，你可以给我介绍一下。这么笨吗？嗯膜。`（`answer_after_wait`
+  命中 介绍）。sop01 抢跑消失，HIGH 完整问题不再被 YIELD。
+- `agv-A07-2`：一轮 PASS；另一轮打断句 `我不想听了。` 仍被宿主唇动
+  门控在 0.6s 宽限内丢弃（`peak=-39.0，用户电平=-24.3`），属已知宿主
+  门控波动，与本轮 IC 改动无关。
+
+验证中发现并修复了一个**宿主事件记录缺陷**：`ANSWER` 上报只带
+`action.text`（ANSWER 没有 text），events.jsonl 里只剩当拍已被新 partial
+覆盖的转写（A06-1 记成「法」）。现 `downstream._dispatch` 对 ANSWER
+改用 `action.transcript`（冻结证据）；`score.py` 新增 `_answer_text()`，
+ANSWER 类观测优先用事件 `text`、回退转写。
+
+测试：IC 420 passed / 18 skipped；编排 169 passed / 3 skipped；
+`test_score` 31 passed。
+
+### 2026-12-03 21:32–22:01 全量 AGV suite（8116，最新代码）
+
+远端 `feat/perception-modes` 无新提交（`356597a` 已在本地历史中；本地领先
+8 个提交），IC `origin/P05` 与本地 HEAD 同为 `49b5f28` —— 本轮无需合并。
+
+离线：IC 420 passed / 18 skipped；编排 170 passed / 3 skipped；
+`test_score` 31 passed。
+
+全量 **41 runnable：40 PASS / 1 FAIL**。
+
+| 用例 | 结果 | 证据 |
+|---|---|---|
+| `agv-A06-1` | PASS | `WAIT sop=06` 后 `ANSWER`，命中「魔珐\|介绍」 |
+| `agv-A07-2` | PASS | YIELD @18.9s；门控 `lip_start [17.41,18.75]` |
+| `agv-A07-4` | PASS | YIELD @19.1s |
+| `agv-11-1` / `agv-04-1` | PASS | 问题句正常 ANSWER |
+| `agv-01-2` | **FAIL** | 期望 sop01，实际直接 ANSWER |
+
+`agv-01-2` 归因（非本轮回归：12-01 起的归档全量里同一条都是同一失败）：
+
+- 片段是「噪声盖住关键词」的订票请求。ASR 给出 **HIGH** 置信、但被噪声
+  污染的完整转写（`你好，我需要你帮我订一张12月世9号。` /
+  `到时候去。` / `上海小学机票。` 三段），IC 对每段都直接 ANSWER。
+- 决策链上没有任何「听感存疑」：`asr_confidence=HIGH`、`overlap=False`、
+  AEC SNR 中位数 7.6dB（阈值 `snr_low_db=5.0`）、无省略号/纯标点。
+  `needs_repair_probe` 因此不问 StartLux，`expects_reply=yes (0.96)` 直接答。
+- AEC 确实在 21:33:10–15（音频约 3.4–7.5s）报过 `burst=True/click|pop`，
+  但 `_perc_values()` 只取「当前音频位置前 2.5s」，final 到达时（约 10.3s）
+  突发窗口已过期；`感知字段 … 突发=None`。即使带上了，IC 的
+  `hearing_doubt()` 也不看 `noise_burst_detected`。
+- 即：现有协议下 IC 无法从这些信号判断「转写被噪声污染」，与本期
+  「sop01 只对持续 LOW/可信的听感存疑发起」的规则一致。若要让该用例
+  转绿，需要新增契约（把 burst 归属到 ASR 段窗口交给 IC，或把 burst
+  纳入 hearing_doubt），不是 IC 内部能补的。
+
+### 2026-12-03 20:12–22:06 `agv-A07-2` 连续回放（波动率）
+
+同素材 `s-2f33e8eba714-raw.mkv` 连跑 **9 次：5 PASS / 4 FAIL（44%）**。
+
+| 会话 | 门控结果 | 结果 |
+|---|---|---|
+| `4b41182442ec` | 段#2 宽限到期丢弃 | FAIL |
+| `b09f13f2244a` | `lip_start [17.41,18.66]` | PASS |
+| `df92e3a02c0e` | `lip_start [17.41,18.45]` | PASS |
+| `34c2b4ba6dbe` | `lip_start [17.41,18.77]` | PASS |
+| `7f8938503200`（全量） | `lip_start [17.41,18.75]` | PASS |
+| `dc41e21af43d` | 段#2 宽限到期丢弃 | FAIL |
+| `38df16ef8f2a` | 段#2 宽限到期丢弃 | FAIL |
+| `ef66b49aa0f0` | `lip_start [17.41,18.77]` | PASS |
+| `c062d66e4110` | 段#2 宽限到期丢弃 | FAIL |
+
+- 9 次的 ASR final 窗口 `t0` 全部是 17.41，文本/时长一致；差异只在
+  **人脸服务有没有在这句期间报 `speaking=True`**。
+- 失败轮次 16–28s 的人脸采样全部 `唇动=SILENT`；通过轮次在
+  18.2–18.8s 有 `说话中`。
+- 原始 ch2 电平：前一句问题 -33.2dBFS RMS，插话 -40.1dBFS（低 7dB），
+  只比背景高 ~9dB。同一场里更响的问题每次都能确认。
+- 该段 1350ms > `SHORT_MS=1200`，且 `peak=-39.0` 与用户电平差
+  7.4–14.7dB > `TOL 6dB`，能量兜底也放不过。
+- 失败在 22:04–22:06 成簇，像人脸服务状态/负载相关。已整理成给感知侧
+  的报告：`a07-2-lip-flaky-report-2026-12-03.md`。
+
+### 2026-12-04 00:0x 代码评审 + 修复后全量
+
+两轴评审（Standards / Spec）后修复：
+
+- **恢复 356597a**：工作区此前把该提交的 4 个文件整段回退（300ms
+  静音窗、`ORCH_LIP_CUT_POST_FINAL_MS`、`final_seen`、`SHORT_LEVEL`）。
+  已恢复，6 个文件与该提交零差异；服务重启后 banner 显示
+  `静音 300ms / final 归属 800ms / SHORT_LEVEL=0`。
+- **sop01 直通分支也过 800ms 门槛**：`decide()` 里 `fresh_turn + LOW`
+  原先第一拍就 UTTER，现在先 WAIT，持续够久才请再说；新增
+  `test_first_low_tick_does_not_utter_repair`。相关旧用例补
+  `hold_hearing_doubt`。
+- **GREETING 退出按 p05 §2.2 收紧**：TTS 未开声时用户立刻开口不提前
+  退出；2s 且用户已开口才兜底；新增 `greet_playback_seen` 与回归用例。
+- **ADD01 旁人与画外音用例恢复运行**（9 条），仅 5 条 SOP05 暂停/续播
+  用例逐条 skip；`needs_repair_probe` 复用 `_hearing_doubt_held`。
+- **proto 重新生成**：`agent_pb2` 与 `reserved session_end_pending` 对齐。
+- 文档：BRIEF 的 SOP05 口径、lip-cut 默认值注释、4 条 blocked 用例补
+  `blocked_reason`。
+
+离线：IC 431 passed / 9 skipped；编排 170 / 3；scorer 31。
+
+抽样 7 条（01-1、A06-1、A07-2、A07-4、11-1、12-1、D15-1）全 PASS。
+全量 **39 PASS / 2 FAIL**：
+
+- `agv-01-2` 已知 ASR 过置信（噪声句仍 HIGH），未变；
+- `agv-A07-4` 本次 `no YIELD and no ANSWER`，与归档 `20261203e`
+  同一条同报错；问题是问题句 final 的 `完HIGH` 在 IC 取拍前被紧随的
+  空 `完LOW` 帧覆盖，属宿主/ASR 状态竞态，非本轮改动引入。

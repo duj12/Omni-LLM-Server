@@ -183,14 +183,11 @@ class AgentClient:
                     elif payload == "state":
                         state = event.state
                         status = pb.AgentState.Status.Name(state.status) if state.HasField("status") else None
-                        pending = state.session_end_pending if state.HasField("session_end_pending") else None
                         # Control actions reuse ci/epoch: reject late generation state after cancel.
                         if not self._accept_text:
                             status = status if status == "IDLE" else None
-                            pending = False if pending is False else None
-                        if status is not None or pending is not None:
-                            self._emit({"type": "agent.state", **envelope, "status": status,
-                                        "session_end_pending": pending})
+                        if status is not None:
+                            self._emit({"type": "agent.state", **envelope, "status": status})
                     elif payload == "ack":
                         key = (event.ci, event.epoch, event.act)
                         pending = self._pending_acks.get(key)

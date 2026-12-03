@@ -1,4 +1,4 @@
-"""点击提问：只有 AGV 接受，编排把文本与请求标识转给 IC。"""
+"""点击提问：大屏和 AGV 都接受，编排把文本与请求标识转给 IC。"""
 
 from orchestrator.interaction.inprocess import (
     InProcessICClient,
@@ -24,9 +24,9 @@ def _client(engine) -> InProcessICClient:
     return client
 
 
-def test_only_agv_supports_touch_ask():
+def test_large_screen_and_agv_support_touch_ask():
     assert ask_supported("agv") is True
-    assert ask_supported("large_screen") is False
+    assert ask_supported("large_screen") is True
     assert ask_supported("desktop_screen") is False
 
 

@@ -77,7 +77,7 @@ IC 测到这一段时才置位（proto 里是 `optional`，用 `HasField` 判断
 | AgentEvent payload | 宿主处理 |
 |---|---|
 | `ack` | 记录动作是否接收；被拒绝时输出诊断日志 |
-| `state` | 将可选 `status/session_end_pending` 投影到本会话 IC |
+| `state` | 将可选 `status` 投影到本会话 IC |
 | `text: FEEDBACK` | 按 `stream_id` 累积，`is_final=true` 后整段播报 |
 | `text: ANSWER` | 按流推送正文，复用同一 `stream_id`，最后一片须 `is_final=true` |
 | `done` | 标记生成完成，继续等待真实播放回执 |
