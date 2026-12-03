@@ -4,7 +4,7 @@
 锁住这些契约：
 
 1. ``off`` / ``disable`` / ``moving`` 是**同一条旁路**：全部 ASR 结果直接下发。
-2. 失败开放：一条人脸观测都没有 / 观测停摆 ⇒ 一律放行。
+2. 冷启动（一条观测都没有）⇒ 挡住，等唇动；曾活过后停摆 ⇒ 失败开放放行。
 3. 停止状态且链路活着：段内无唇动证据 ⇒ 屏蔽、final 暂挂 → 丢弃 → 尾屏蔽。
 4. 确认点：起点前 hold 窗、段中、段末 lip_tail 窗，任一命中即放行。
 5. 宽限内迟到唇动 ⇒ 放行；宽限内观测停摆 ⇒ 失败开放放行。
@@ -73,20 +73,23 @@ def main() -> None:
     check(v.action == "post", "final 直接 post")
 
     # ---------------------------------------------------------------- #
-    print("2) 无观测 / 观测停摆：失败开放")
+    print("2) 冷启动挡住；观测停摆才失败开放")
     clk = FakeClock()
-    g = LipConfirmGate(mode="apply", clock=clk)
+    g = LipConfirmGate(mode="apply", grace_ms=600, clock=clk)
     g.on_segment_start(ms(1.0), clk.t)
-    check(final(g, clk, 1.0, 2.0).action == "post", "一条观测都没有 ⇒ post")
-    check(not g.policy_mask(clk.t), "失败开放不屏蔽")
-    check(g.stats["fail_open_episodes"] >= 1, "记录 fail-open")
+    check(g.policy_mask(clk.t), "冷启动（无任何观测）⇒ 屏蔽")
+    check(final(g, clk, 1.0, 3.0).action == "hold",   # 2s，走长段宽限
+          "冷启动 ⇒ final 暂挂，不失败开放")
+    check(g.poll(clk.t + 0.7) == ACT_DROP, "冷启动 ⇒ 宽限到期丢弃")
+    check(g.stats["fail_open_episodes"] == 0, "冷启动不计 fail-open")
 
     clk = FakeClock()
     g = LipConfirmGate(mode="apply", stale_ms=1500, clock=clk)
     alive(g, clk)
     clk.t += 3.0                       # 超过 stale
     g.on_segment_start(ms(2.0), clk.t)
-    check(final(g, clk, 2.0, 3.0).action == "post", "观测停摆 ⇒ post")
+    check(final(g, clk, 2.0, 3.0).action == "post", "曾活过但停摆 ⇒ post")
+    check(g.stats["fail_open_episodes"] >= 1, "记录 fail-open")
 
     # ---------------------------------------------------------------- #
     print("3) 链路活着、无唇动证据：屏蔽 → final 暂挂 → 丢弃 → 尾屏蔽")
