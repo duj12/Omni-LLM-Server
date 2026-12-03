@@ -24,7 +24,8 @@ import asyncio
 import json
 import logging
 import time
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, replace
 from typing import Callable, Optional
 
 import numpy as np
@@ -194,6 +195,17 @@ class AsrClient:
         #: ``start_time`` 从 0 重新计）。这里记「最近一次切点在流内的毫秒」，
         #: 后续消息的毫秒值要先加回它才是流内绝对时刻。
         self._time_base_ms: int = 0
+        #: ⚠️ **切分在途期间的例外**：服务端返回切分相关消息时用的还是
+        #: **切分前**的时间轴，之后再归零。所以每条切分要记下切前的 base，
+        #: 切分在途（deque 非空）期间的消息都按它换算（否则会把切点加两遍，
+        #: 窗口整体后移一个切点长度 —— 唇动确认查错窗、电平取不到）。
+        #:
+        #: 切分在途的结束标志**不能只认文本 final**：实测切点落在 12.2s 时
+        #: 文本 final 自带 ``is_final=true``；落在 12.4s 时文本 final 是
+        #: ``is_final=false``，紧跟一条 ``mode=-``、空文本、``is_final=true``
+        #: 的收尾帧。所以：在途期间一律用切前 base，收到任一带 ``is_final``
+        #: 的帧（文本可空）即出队。
+        self._cut_bases: deque = deque()
         #: 是否已经请求「流结束」（``finish()``）。中途切分也会产生
         #: ``is_final`` 消息，接收循环靠这个区分：只有流结束才退出。
         self._ending = False
@@ -275,6 +287,8 @@ class AsrClient:
         """
         if self.ws is None:
             return False
+        # 切分前的时间轴 —— 服务端「本次切分触发的 final」仍用它上报。
+        self._cut_bases.append(self._time_base_ms)
         self._time_base_ms = self.samples_sent * 1000 // SR
         await self.ws.send(json.dumps({"is_speaking": False}))
         self.cuts += 1
@@ -289,10 +303,17 @@ class AsrClient:
 
         ⚠️ ASR 的时间戳原点是其**流起点**；但**每次强制切分后服务端会把
         时间轴归零**（见 ``cut_segment``），所以要加上最近一次切点的偏移。
+        **例外**：切分在途期间（``_cut_bases`` 非空）的消息用的还是切分前
+        的轴，不能再加新切点（否则窗口整体后移一个切点长度），此时用队首
+        的切前 base；收到带 ``is_final`` 的收尾帧后 ``recv_loop`` 出队。
         调用方在会话开始时用 ``stream_t0`` 标注流起点在会话轴上的位置。
         """
+        if self._cut_bases:
+            base = self._cut_bases[0]
+        else:
+            base = self._time_base_ms
         return self.stream_t0 + int(round(
-            (self._time_base_ms + ms) * SR / 1000.0))
+            (base + ms) * SR / 1000.0))
 
     async def recv_loop(self, on_message: Callable[[dict], None]) -> None:
         """接收循环。``on_message(parsed_dict)`` 对每条 JSON 消息回调。
@@ -311,7 +332,14 @@ class AsrClient:
                 msg = json.loads(raw)
                 mode = str(msg.get("mode") or "")
 
-                if mode == "turnsense":
+                # TurnSense 的真实到达形态有三种（见 `extract_turnsense`）：
+                # 独立 mode=turnsense、嵌在 offline 里，以及**只有 turnsense
+                # 字段、mode 为空、无文本**的判决帧（当前 C++ 服务端的形态）。
+                # 统计按字段认，否则 `turnsense=0`、finals 也会少算。
+                _ts = extract_turnsense(msg)
+                if mode == "turnsense" or (
+                        not mode and _ts is not None
+                        and not str(msg.get("text") or "").strip()):
                     self.turnsense_count += 1
                 elif mode == "2pass-online":
                     self.partials += 1
@@ -323,18 +351,32 @@ class AsrClient:
                 #    后者之后连接继续可用，接收循环**不能退出** —— 早先
                 #    这里无条件 return，切一次就会把整个 ASR 接收循环停掉，
                 #    现象是「第一句之后 ASR 状态永久冻结」，而且没有任何日志。
+                #
+                #    切分在途（``_cut_bases`` 非空）期间的所有消息都还是切前
+                #    时间轴（``ms_to_sample`` 直接用队首 base）。收尾帧有两种
+                #    形态：文本 final 自带 ``is_final``，或文本 final 之后单独
+                #    一条 ``mode=-``、空文本、``is_final`` 的帧 —— 收到任一种
+                #    即出队，之后的新段恢复用切点 base。
+                cut_pending = bool(self._cut_bases)
                 cut_final = bool(msg.get("is_final")) and not self._ending
                 if cut_final and not str(msg.get("text") or "").strip():
-                    # 空的收尾帧：切分正好落在段末（VAD 已经关过这一段）。
-                    # 不喂 tracker —— 它会按「流结束」把状态清零，把刚推给
-                    # IC 的高置信快照（完=HIGH）抹掉。
+                    # 空的收尾帧：切分正好落在段末（VAD 已经关过这一段），
+                    # 或文本 final 已经以 ``is_final=false`` 先发过（切点
+                    # 12.4s 的形态）。不喂 tracker —— 它会按「流结束」把状态
+                    # 清零，把刚推给 IC 的高置信快照（完=HIGH）抹掉。
+                    if cut_pending:
+                        self._cut_bases.popleft()
                     logger.debug("ASR 空收尾帧（中途切分，段已关闭）：跳过")
                     continue
 
                 # 先归纳状态再回调 —— 这样 on_message 里读 ``asr.state``
                 # 拿到的必然是与本条消息同步的快照。
-                self._tracker.update(msg)
-                on_message(msg)
+                try:
+                    self._tracker.update(msg)
+                    on_message(msg)
+                finally:
+                    if cut_final and self._cut_bases:
+                        self._cut_bases.popleft()
 
                 if msg.get("is_final"):
                     if cut_final:
@@ -555,6 +597,13 @@ class AsrStateTracker:
         self._turn_ended = False
         #: 已经走过"安静下来"那一拍 ⇒ 下一次 tick 全部清空
         self._settled = False
+        #: TurnSense 判了 incomplete（话没说完）⇒ 段虽关了但本轮还在继续。
+        #: 用来兜住服务端的一个已知形态：判决帧没有 mode，被当成 offline
+        #: 关段后，**下一条 online 会把已累积的转写清掉**（见 `update`）。
+        self._ts_incomplete = False
+        #: incomplete 窗口开始时的转写前缀 —— 服务端从下一帧起只给后半句，
+        #: 这里把它拼回去，IC / UI 才不会看到一句话从中间被劈开。
+        self._ts_prefix = ""
 
     # ------------------------------------------------------------------ #
 
@@ -568,6 +617,8 @@ class AsrStateTracker:
         self._state = AsrState()
         self._turn_ended = False
         self._settled = False
+        self._ts_incomplete = False
+        self._ts_prefix = ""
 
     # ------------------------------------------------------------------ #
 
@@ -585,8 +636,11 @@ class AsrStateTracker:
             self._state = AsrState()
             self._turn_ended = False
             self._settled = False
+            self._ts_incomplete = False
+            self._ts_prefix = ""
             return self._state
 
+        prev = self._state
         st = msg.get("state")
         if isinstance(st, dict) and st:
             index = int(msg.get("index") or 0)
@@ -610,12 +664,45 @@ class AsrStateTracker:
                 snr_db=_opt_float(st.get("snr_db")),
             )
 
+        # 服务端已知形态：TurnSense 判决帧没有 mode，被当成 offline 关段，
+        # 于是**下一条 online 帧带着被清空的 transcript / 完=LOW 回来**。
+        # TurnSense 判的是 incomplete（话没说完），此时把上一拍的转写与
+        # 完档位保留住，避免 IC 看到一句话从中间被劈成两段；之后服务端
+        # 只给后半句，再把判决点之前的转写拼回去。真正的定稿（带文本的
+        # offline / complete）到达时会整体覆盖。
+        if self._ts_incomplete and mode == "2pass-online":
+            if not self._state.transcript and prev.transcript:
+                self._state = replace(
+                    self._state,
+                    transcript=prev.transcript,
+                    turn_complete_confidence=prev.turn_complete_confidence,
+                )
+            elif (self._state.transcript and self._ts_prefix
+                    and not self._state.transcript.startswith(self._ts_prefix)):
+                self._state = replace(
+                    self._state,
+                    transcript=self._ts_prefix + self._state.transcript,
+                )
+
         # 段末判定：只有「服务端关掉了一个 VAD 段」才需要走清零两步。
         ts = extract_turnsense(msg)
         if ts is not None:
             self._turn_ended = is_turnsense_complete(ts)
+            self._ts_incomplete = (
+                not self._turn_ended
+                and (ts.get("label") == "incomplete"
+                     or ts.get("prediction_id") == 1))
+            if self._ts_incomplete:
+                # 判决帧上的 transcript 还没被清 —— 记下判决点之前的前缀
+                self._ts_prefix = self._state.transcript or prev.transcript
+            else:
+                self._ts_prefix = ""
         elif mode == "2pass-offline":
             self._turn_ended = True
+            if text.strip():
+                # 带转写的定稿 = 本轮真正拍板，incomplete 等待结束
+                self._ts_incomplete = False
+                self._ts_prefix = ""
         elif mode == "2pass-online":
             # 新的一拍流式帧 ⇒ 上一轮已经过去，取消待清理
             self._turn_ended = False

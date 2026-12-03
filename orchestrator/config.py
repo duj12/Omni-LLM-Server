@@ -66,6 +66,16 @@ class Settings:
         "ORCH_ASR_PERCEPTION", "1").strip().lower() not in
         ("0", "false", "off", "no"))
 
+    # ASR 分句敏感度（**每连接**下发给服务端，按会话生效）：
+    #   vad_tail_sil      —— VAD 判「这段说完」所需的段尾静音；
+    #   turnsense_wait_ms —— TurnSense 判 incomplete 后最多等多久把前段
+    #                        合并进来（超时才把 pending 段按 complete 放出）。
+    # 默认沿用 600/1000；AGV 版在 run_orch_agv.sh 里收紧到 300/300。
+    asr_vad_tail_sil: int = field(default_factory=lambda: int(os.environ.get(
+        "ORCH_ASR_VAD_TAIL_SIL", "600")))
+    asr_turnsense_wait_ms: int = field(default_factory=lambda: int(os.environ.get(
+        "ORCH_ASR_TURNSENSE_WAIT_MS", "1000")))
+
     # AEC 感知（``snr_db`` / ``noise.burst``）来源开关：
     #   "off"    —— 不向 AEC 服务开感知，这两个值继续用 ASR 的（改动前行为）；
     #   "shadow" —— 照常查询并打日志，**不覆盖** ASR 的值（灰度对照）；
@@ -412,6 +422,11 @@ class Settings:
     #: （``speaking=false``，人脸/身份仍工作）；``none`` = 停止发帧。
     face_audio_fallback: str = field(default_factory=lambda: os.environ.get(
         "ORCH_FACE_AUDIO_FALLBACK", "silence").strip().lower())
+    #: wav（8773）**流水线**在途上限：帧按视频节奏写出、**不等回执**，
+    #: 在途数只用来限制积压（服务端慢时队列先攒着，而不是卡住发送节拍）。
+    #: 4 ≈ 200ms 的余量（8773 单帧 45~65ms）。0/负数按 1 处理。
+    face_max_inflight: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_FACE_MAX_INFLIGHT", "4")))
     #: **唇动切分**：用 8773 的多模态「主说话人是否在说话」结论，在用户
     #: 停下时给 ASR 发一次 ``is_speaking=false``，把当前 VAD 段提前收尾。
     #: 纯 VAD 只管能量停顿：说完一句、背景有人马上接话时会把两句合成一段。

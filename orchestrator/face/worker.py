@@ -131,7 +131,10 @@ class FaceWorker:
             try:
                 item = self._q.get(timeout=0.2)
             except queue.Empty:
+                # 空闲时也要收流水线回执：发帧不等回执模式下，观测可能
+                # 在「这一帧发出之后、下一帧到来之前」到齐。
                 self._flush_lip_window()
+                self._pump_provider_results()
                 continue
             if item is None:
                 break
@@ -142,13 +145,32 @@ class FaceWorker:
             except Exception as exc:  # noqa: BLE001
                 self.stats.last_error = f"{type(exc).__name__}: {exc}"
                 logger.warning("人脸处理失败: %s", exc)
+                self._pump_provider_results()
                 continue
+            # 流水线 provider（wav/8773）不回观测，回执异步到；先把早先
+            # 那些按时间顺序处理掉，再处理本次同步返回的（若有）。
+            self._pump_provider_results()
             if obs is None:
                 continue
             self.stats.frames_processed += 1
             self._handle_observation(obs)
 
+        self._pump_provider_results()
         self._flush_lip_window()
+
+    def _pump_provider_results(self) -> None:
+        """取走 provider 异步到达的观测（没有该接口的 provider 恒空）。"""
+        drain = getattr(self.provider, "drain_observations", None)
+        if drain is None:
+            return
+        try:
+            obs_list = drain()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("人脸观测回收失败: %s", exc)
+            return
+        for obs in obs_list or ():
+            self.stats.frames_processed += 1
+            self._handle_observation(obs)
 
     def _handle_observation(self, obs: FaceObservation) -> None:
         # ---- UI 叠加（每帧，仅显示用）----

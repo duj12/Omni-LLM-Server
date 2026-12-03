@@ -37,6 +37,7 @@ import http.client
 import io
 import json
 import logging
+import select
 import socket
 import threading
 import time
@@ -112,13 +113,31 @@ _WAV_SLICE_BYTES = _WAV_SLICE_SAMPLES * 2
 #: ``/face/close`` 重建会话、游标归零。
 _WAV_MAX_PENDING_S = 5.0
 
-#: 待发帧队列上限（≈1.6s @25fps）。AEC 输出比视频晚 ~250ms，正常积压 ~6 帧；
-#: 超过说明音频断了，丢最旧帧（丢帧不破坏音频连续性）。
-_WAV_MAX_FRAMES = 40
+#: 待发帧队列上限（16 帧 ≈ 640ms @25fps）。两个来源：
+#:   · AEC 输出比视频晚 ~250ms ⇒ 正常就有 ~6 帧在等音频（必须容纳）；
+#:   · 8773 **单会话吞吐 ≈20Hz**（2026-12-03 实测：40 帧流水线连续发
+#:     40 个回执共 2.02s）—— 25fps 视频喂进去，每秒净积 5 帧。积压不能
+#:     无限攒（那只会让唇动结论越来越旧），超过上限就丢**最旧**帧：
+#:     丢帧不破坏音频连续性（音频按游标走，被丢帧的音频由下一帧带走），
+#:     只是少做一次判定。最坏检测时延 ≈ 在途 4×50ms + 16×40ms ≈ 0.84s。
+_WAV_MAX_FRAMES = 16
 
 #: 缓冲连续无新音频多久算「AEC 断了」（秒）—— 之后每帧补发静音 WAV，
 #: 保持 25Hz 契约（``speaking=false``），避免整个 8773 会话因 422 失效。
 _WAV_STARVE_S = 0.8
+
+#: WAV 模式**流水线**的在途上限。
+#:
+#: 旧实现是「发一帧 → 等回执 → 再发下一帧」，发送频率被服务端单帧处理
+#: 时间绑死（8773 实测 45~65ms ⇒ 只有 15~20Hz，且间隔随回执抖动
+#: 57~142ms）。送进 CAST-ASD 的时间轴因此忽快忽慢。
+#:
+#: 现在（8773 契约「同一连接按到达顺序串行处理」，2026-12-03 实测 40 帧
+#: 40ms 节拍连发、回执全部 200 且顺序一致）：帧按视频节奏写出，**不等回执**，
+#: 回执由 ``drain_observations`` 异步回收。在途数只用来限制积压 ——
+#: 服务端慢到在途打满时，新帧先排队（队列满则丢最旧），等服务端追上，
+#: 而不是把关卡在「等这一帧的结果」上。
+_WAV_MAX_INFLIGHT = 4
 
 
 def _samples_to_us(n: int, sr: int = 16000) -> int:
@@ -153,7 +172,8 @@ class RemoteFaceProvider:
                  close_timeout_s: float = 1.0,
                  pcm8: bool = False,
                  audio_mode: str = "",
-                 wav_fallback: str = "silence") -> None:
+                 wav_fallback: str = "silence",
+                 max_inflight: int = _WAV_MAX_INFLIGHT) -> None:
         parts = urlsplit(base_url if "://" in base_url else f"http://{base_url}")
         if not parts.hostname:
             raise ValueError(f"远端人脸服务地址非法: {base_url!r}")
@@ -209,6 +229,20 @@ class RemoteFaceProvider:
         self._wav_need_resync = False
         self.wav_blocks = 0
         self.wav_frames_dropped = 0
+
+        # ---- WAV 流水线（8773：发帧不等回执）--------------------------- #
+        #: 在途请求上限（见 ``_WAV_MAX_INFLIGHT``）。
+        self._max_inflight = max(1, int(max_inflight))
+        #: 流水线连接（裸 socket + HTTP/1.1 keep-alive，**不**走
+        #: ``http.client`` —— 它一次只允许一个未读响应）。
+        self._pipe_sock: Optional[socket.socket] = None
+        #: 已收到但还没凑成完整响应的字节。
+        self._pipe_buf = bytearray()
+        #: 已写出、回执未到的帧 ``(frame_t, 写出时刻)``（按发送顺序）——
+        #: 服务端同连接串行处理，回执顺序 == 这个队列的顺序。
+        self._inflight_frames: Deque[Tuple[int, float]] = collections.deque()
+        #: 回执转成的观测，等 ``drain_observations`` 取走（人脸线程消费）。
+        self._results: Deque[FaceObservation] = collections.deque()
 
         self._conn: Optional[http.client.HTTPConnection] = None
         self._frame_size: Optional[Tuple[int, int]] = None
@@ -314,6 +348,195 @@ class RemoteFaceProvider:
                 raise RemoteFaceError(
                     status, f"响应不是合法 JSON: {exc}") from exc
         raise RemoteFaceError(None, f"请求 {path} 失败: {last_exc}")
+
+    # ------------------------------------------------------------------ #
+    #  流水线（WAV 模式：发帧不等回执）
+    # ------------------------------------------------------------------ #
+
+    def _pipe_ensure(self) -> socket.socket:
+        """建/取流水线裸连接。"""
+        if self._pipe_sock is not None:
+            return self._pipe_sock
+        sock = socket.create_connection((self._host, self._port),
+                                        timeout=self._timeout_s)
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        self._pipe_sock = sock
+        self._pipe_buf.clear()
+        return sock
+
+    def _pipe_reset(self) -> None:
+        """丢连接、清回执缓冲与在途表（出错/重同步/收尾时调）。"""
+        sock, self._pipe_sock = self._pipe_sock, None
+        self._pipe_buf.clear()
+        self._inflight_frames.clear()
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _pipe_send_json(self, path: str, payload: dict[str, Any]) -> None:
+        """写一次 POST 进流水线，**不读回执**（测试可替换这一点）。
+
+        HTTP/1.1 + 显式 ``Content-Length``：8773（uvicorn）同一连接上按
+        到达顺序逐条处理，因此回执顺序 == 发送顺序（2026-12-03 实测
+        40 帧 40ms 节拍连发全部 200 且顺序一致）。
+        """
+        sock = self._pipe_ensure()
+        body = json.dumps(payload).encode("utf-8")
+        head = (
+            f"POST {self._prefix}{path} HTTP/1.1\r\n"
+            f"Host: {self._host}:{self._port}\r\n"
+            "Content-Type: application/json\r\n"
+            f"Content-Length: {len(body)}\r\n"
+            "Connection: keep-alive\r\n"
+            "\r\n"
+        ).encode("latin-1")
+        sock.sendall(head + body)
+
+    def _pipe_parse_one(self) -> Optional[Tuple[int, bytes]]:
+        """从 ``_pipe_buf`` 里解析一个完整响应；不完整返回 ``None``。"""
+        end = self._pipe_buf.find(b"\r\n\r\n")
+        if end < 0:
+            return None
+        head = bytes(self._pipe_buf[:end]).decode("latin-1", "replace")
+        lines = head.split("\r\n")
+        try:
+            status = int(lines[0].split(" ")[1])
+        except (IndexError, ValueError) as exc:
+            raise RemoteFaceError(
+                None, f"人脸服务响应状态行非法: {head[:80]!r}") from exc
+        headers: dict[str, str] = {}
+        for line in lines[1:]:
+            k, sep, v = line.partition(":")
+            if sep:
+                headers[k.strip().lower()] = v.strip()
+        body_start = end + 4
+
+        if headers.get("transfer-encoding", "").lower() == "chunked":
+            # 兜底：FastAPI 的 JSONResponse 带 Content-Length，正常走不到
+            pos = body_start
+            body = bytearray()
+            while True:
+                nl = self._pipe_buf.find(b"\r\n", pos)
+                if nl < 0:
+                    return None
+                try:
+                    n = int(bytes(self._pipe_buf[pos:nl]).split(b";")[0], 16)
+                except ValueError as exc:
+                    raise RemoteFaceError(None, "chunked 长度非法") from exc
+                pos = nl + 2
+                if n == 0:
+                    pos += 2                      # 跳过结尾空行
+                    break
+                if len(self._pipe_buf) < pos + n + 2:
+                    return None
+                body += self._pipe_buf[pos:pos + n]
+                pos += n + 2
+            del self._pipe_buf[:pos]
+            return status, bytes(body)
+
+        try:
+            clen = int(headers.get("content-length", "0") or 0)
+        except ValueError as exc:
+            raise RemoteFaceError(None, "Content-Length 非法") from exc
+        if len(self._pipe_buf) < body_start + clen:
+            return None
+        body = bytes(self._pipe_buf[body_start:body_start + clen])
+        del self._pipe_buf[:body_start + clen]
+        return status, body
+
+    def _pipe_pop_responses(self) -> list[dict[str, Any]]:
+        """取走**已经到达**的全部回执（非阻塞，按发送顺序）。
+
+        非 2xx 抛 ``RemoteFaceError``：调用方会重开流水线/重同步会话。
+        """
+        out: list[dict[str, Any]] = []
+        if self._pipe_sock is None:
+            return out
+        while True:
+            while True:
+                parsed = self._pipe_parse_one()
+                if parsed is None:
+                    break
+                status, body = parsed
+                if status // 100 != 2:
+                    detail = ""
+                    try:
+                        detail = str(
+                            json.loads(body.decode("utf-8")).get("detail", ""))
+                    except Exception:  # noqa: BLE001
+                        detail = body[:200].decode("utf-8", "replace")
+                    raise RemoteFaceError(status, detail)
+                try:
+                    out.append(json.loads(body.decode("utf-8")))
+                except Exception as exc:  # noqa: BLE001
+                    raise RemoteFaceError(
+                        status, f"响应不是合法 JSON: {exc}") from exc
+            try:
+                ready, _, _ = select.select([self._pipe_sock], [], [], 0)
+            except (OSError, ValueError) as exc:
+                raise RemoteFaceError(None, "人脸流水线连接已失效") from exc
+            if not ready:
+                break
+            try:
+                chunk = self._pipe_sock.recv(65536)
+            except socket.timeout:
+                break
+            except OSError as exc:
+                raise RemoteFaceError(
+                    None, f"读取人脸回执失败: {exc}") from exc
+            if not chunk:
+                raise RemoteFaceError(None, "人脸服务关闭了流水线连接")
+            self._pipe_buf += chunk
+        return out
+
+    def _drain_wav_pipe(self) -> None:
+        """回收已到达的回执 → ``_results``（人脸线程调，单线程使用）。"""
+        if self.audio_mode != "wav":
+            return
+        try:
+            resps = self._pipe_pop_responses()
+        except (RemoteFaceError, socket.timeout, TimeoutError, OSError,
+                http.client.HTTPException) as exc:
+            self._pipe_reset()
+            self._on_frame_error(exc)
+            return
+        for resp in resps:
+            if not self._inflight_frames:
+                # 回执多于在途 ⇒ 状态已错位，宁可重建一次连接
+                self._pipe_reset()
+                logger.warning("人脸流水线回执多于在途请求 —— 已重建连接")
+                return
+            frame_t, _sent_at = self._inflight_frames.popleft()
+            self.frames_sent += 1
+            self._healthy = True
+            self._results.append(self._to_observation(resp, frame_t))
+
+        # 回执长期不到（服务端卡死 / 连接半开）：select 永远读不到东西，
+        # 在途会在上限处把发送停住 —— 这里等价于旧实现的「单帧 2s 超时」。
+        stale_s = max(2.0, 2.0 * self._timeout_s)
+        if (self._inflight_frames
+                and time.monotonic() - self._inflight_frames[0][1] > stale_s):
+            self._pipe_reset()
+            self._on_frame_error(RemoteFaceError(
+                None, f"人脸回执 {stale_s:.1f}s 未到（流水线卡死）"))
+
+    def drain_observations(self) -> list[FaceObservation]:
+        """取走流水线里**已经到齐**的观测（wav 模式；其余模式恒空）。
+
+        ``FaceWorker`` 每次 ``process`` 之后与空闲分支都会调，作为
+        「发帧不等回执」的下半段（见 ``_WAV_MAX_INFLIGHT``）。
+        """
+        if self.audio_mode != "wav":
+            return []
+        self._drain_wav_pipe()
+        out = list(self._results)
+        self._results.clear()
+        return out
 
     # ------------------------------------------------------------------ #
     #  每帧
@@ -525,9 +748,10 @@ class RemoteFaceProvider:
         帧率 <25fps 时会让缓冲单调积压，最终声画错位
         （见 ``_WAV_MAX_CHUNK_SAMPLES`` 注释）。
 
-        返回**本次真正发出**的帧的观测（可能不是入参这一帧：音频晚到时
-        先发队头那些）。一帧都没发出去 ⇒ ``None``（行为与 8768 缺 PCM 时
-        一致：Skip，不拿旧片/旧帧凑数）。
+        **不等回执**：帧按视频节奏写出，回执由 ``drain_observations``
+        异步回收（见 ``_WAV_MAX_INFLIGHT``）。本方法恒返回 ``None``，
+        观测一律从 ``drain_observations`` 取 —— 避免同一帧被两条路径
+        处理两遍。
         """
         # 积压顶到上限：音频内容已和游标脱节，先重开会话（游标归零）再推。
         if self._wav_need_resync:
@@ -545,19 +769,23 @@ class RemoteFaceProvider:
         while len(self._wav_frames) > _WAV_MAX_FRAMES:
             self._wav_frames.popleft()
             self.wav_frames_dropped += 1
-            self._warn_limited("WAV 帧积压超过 %d —— 丢弃最旧帧",
-                               _WAV_MAX_FRAMES)
+            # 服务端吞吐低于视频帧率时这是**稳态**（~5/s），按次数节流
+            if (self.wav_frames_dropped == 1
+                    or self.wav_frames_dropped % 200 == 0):
+                logger.warning("WAV 帧积压超过 %d —— 丢弃最旧帧（第 %d 次）",
+                               _WAV_MAX_FRAMES, self.wav_frames_dropped)
 
-        last: Optional[FaceObservation] = None
-        # 每次最多发几对：正常情况下音频 1x 到达，一拍只有一对。
-        # 上限只是防止一次 process 里做十几个 HTTP（会拖住人脸线程）。
-        for _ in range(6):
-            if not self._wav_frames:
-                break
+        # 先把已到的回执收掉：既给人脸线程供帧，也腾出在途名额
+        self._drain_wav_pipe()
+
+        # 发送预算 = 在途上限空闲数。正常情况下音频 1x 到达、回执
+        # ~50ms，一拍只发 1 帧；积压追赶时才连续补发（最多打满在途）。
+        budget = max(0, self._max_inflight - len(self._inflight_frames))
+        while budget > 0 and self._wav_frames:
             with self._wav_lock:
                 avail = len(self._wav_buf)
             if avail < 2:
-                if self._wav_frames and self.wav_fallback == "silence" \
+                if self.wav_fallback == "silence" \
                         and time.monotonic() - self._wav_last_feed > _WAV_STARVE_S:
                     # AEC 断流：补一片静音保持 25Hz 契约（speaking 必然
                     # false）。⚠️ 恢复后音频轴上会留下这段静音的偏移，
@@ -569,33 +797,36 @@ class RemoteFaceProvider:
                         logger.warning("人脸 WAV：AEC 无音频超过 %.1fs —— "
                                        "补静音保持门控（speaking=false）",
                                        _WAV_STARVE_S)
-                    continue
+                    continue          # 不消耗预算：下一轮就能发出
                 break
             jpeg2, t2 = self._wav_frames.popleft()
-            obs = self._send_wav(jpeg2, t2)
-            if obs is not None:
-                last = obs
-        return last
+            if self._send_wav(jpeg2, t2):
+                budget -= 1
+            # 发不出去（``need < 1``）的帧已出队，不消耗预算
+        return None
 
-    def _send_wav(self, jpeg: bytes, frame_t: int) -> Optional[FaceObservation]:
-        """发一帧 + 「游标到本帧时刻」之间的音频（≤1s），时间戳全由游标推出。
+    def _send_wav(self, jpeg: bytes, frame_t: int) -> bool:
+        """把一帧 + 「游标到本帧时刻」之间的音频（≤1s）写进流水线。
 
         取多少 = ``frame_t - 游标``（两者同在会话采样轴，0 = 首块音频首采样）。
         服务端只要求「块间连续 + 因果（``wav_end_us <= timestamp_us``）」，
         不要求每块固定 40ms，因此帧率低时每帧自然多带一点，而 25fps 时
         仍恰好 640 采样/帧 —— 消耗恒等于 1x 音频产出，缓冲不会积压。
         音频晚到时 ``avail`` 不够就只带现有的，剩下的留给下一帧。
+
+        **只写不读**：返回是否成功进入流水线；回执由
+        ``_drain_wav_pipe`` 回收。
         """
         need = int(frame_t) - self._wav_cursor
         if need < 1:
             # 本帧时刻之前没有未发送的音频（会话首帧 t=0、或时间戳没前进）：
             # 发 1 个采样没有意义，还会把后续窗口切成 639，直接跳过这一帧。
-            return None
+            return False
         need = min(need, _WAV_MAX_CHUNK_SAMPLES)
         with self._wav_lock:
             avail = len(self._wav_buf) // 2
             if avail < 1:
-                return None
+                return False
             n_samples = min(avail, need)
             n_bytes = n_samples * 2
             buf = bytes(self._wav_buf[:n_bytes])
@@ -612,25 +843,24 @@ class RemoteFaceProvider:
             "wav_timestamp_us": start_us,
         }
         try:
-            resp = self._post("/face/detect", payload)
+            self._pipe_send_json("/face/detect", payload)
         except (RemoteFaceError, socket.timeout, TimeoutError, OSError,
                 http.client.HTTPException) as exc:
-            # 失败：这段音频放回缓冲头（保持连续），帧丢弃
+            # 失败：这段音频放回缓冲头（保持连续），帧丢弃。
+            # 已写出的在途请求随连接一起丢弃 —— 游标停在最后成功写出
+            # 的那一块，恢复后仍然连续。
             with self._wav_lock:
                 self._wav_buf[:0] = buf
+            self._pipe_reset()
             self._on_frame_error(exc)
-            return None
+            return False
 
         self._wav_cursor += n_samples
         self._last_ts_us = end_us
-        self.frames_sent += 1
         self.wav_blocks += 1
-        self._healthy = True
+        self._inflight_frames.append((int(frame_t), time.monotonic()))
         self._probe_frame_size(jpeg)
-        # 观测的 t 用**帧自己的**采样时刻：FaceWorker 用 t//1600 聚合 100ms
-        # 唇动窗，拿音频游标会把窗打碎。
-        self._cur_t = frame_t
-        return self._to_observation(resp, frame_t)
+        return True
 
     def _resync_pcm8(self) -> None:
         """音频轴被服务端拒了（422/409）——重开会话，从 0 重新计时。
@@ -640,6 +870,10 @@ class RemoteFaceProvider:
         报错。``/face/close`` 让服务端回收该会话，下一次 detect 重新建一个，
         游标归零即可自愈。代价是 dwell 清零 —— 比「人脸永久失效」便宜得多。
         """
+        # 流水线里的在途请求回执属于旧会话，一律作废（避免「重同步后
+        # 还把旧 dwell 的观测交给人脸线程」）。
+        self._pipe_reset()
+        self._results.clear()
         self._pcm8_buf.clear()
         self._pcm8_cursor = 0
         with self._wav_lock:
@@ -674,6 +908,8 @@ class RemoteFaceProvider:
 
     def _to_observation(self, resp: dict[str, Any], t: int) -> FaceObservation:
         """服务响应 → ``FaceObservation``。"""
+        # 流水线模式下回执晚到：身份事件要用**这张回执对应帧**的时刻
+        self._cur_t = t
         # 服务端的 state **一定非空**（本帧新刷的，或最近一次缓存快照）
         cached = resp.get("state") or {}
         if cached:
@@ -819,6 +1055,9 @@ class RemoteFaceProvider:
         服务端还有 300s 空闲 TTL 兜底，所以这里失败**只记日志** ——
         会话收尾不该因为一个人脸服务调用而卡住或报错。
         """
+        # 先丢流水线：在途请求不再等回执，连接也不会被复用
+        self._pipe_reset()
+        self._results.clear()
         try:
             self._post("/face/close", {"session_id": self.session_id},
                        timeout=self._close_timeout_s)

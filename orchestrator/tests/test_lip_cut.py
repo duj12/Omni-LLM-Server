@@ -122,7 +122,13 @@ async def _recv_scenario() -> None:
     c = AsrClient("ws://fake")
     c.ws = _FakeWS()
     seen: list = []
-    task = asyncio.create_task(c.recv_loop(lambda m: seen.append(m)))
+    samples: list = []
+
+    def on_msg(m):
+        seen.append(m)
+        samples.append(c.ms_to_sample(30))
+
+    task = asyncio.create_task(c.recv_loop(on_msg))
 
     await c.ws.q.put(json.dumps({"mode": "2pass-online", "text": "你",
                                  "state": {"user_speaking_confidence": "HIGH"}}))
@@ -136,6 +142,32 @@ async def _recv_scenario() -> None:
     await c.ws.q.put(_msg("", True))
     await asyncio.sleep(0.05)
     check(len(seen) == 2, "空的中途收尾帧被跳过，不进下游")
+
+    # 切分触发的文本 final：服务端此时仍用**切前**轴上报（先别加新切点）。
+    # 实测两种形态 —— 切点 12.4s 时文本 final 不带 is_final，随后单独一条
+    # 空 is_final 收尾帧；切点 12.2s 时文本 final 自己带 is_final。
+    c.samples_sent = 11 * SR + 8000          # 模拟切在 11.5s
+    await c.cut_segment()
+    await c.ws.q.put(_msg("新版测试。", False))
+    await asyncio.sleep(0.05)
+    check(samples and samples[-1] == int(round(30 * SR / 1000.0)),
+          f"文本 final 用切前 base（30ms → {int(30 * SR / 1000.0)} 采样）")
+    check(len(c._cut_bases) == 1, "收尾帧未到，切分记录仍在途")
+
+    await c.ws.q.put(json.dumps({"is_final": True, "text": ""}))
+    await asyncio.sleep(0.05)
+    check(not c._cut_bases, "空收尾帧消费切分记录")
+    check(len(samples) == 3, f"空收尾帧不进下游（消息数 {len(samples)}）")
+
+    # 另一种形态：文本 final 自带 is_final
+    c.samples_sent = 13 * SR + 8000          # 模拟再切在 13.5s
+    await c.cut_segment()
+    await c.ws.q.put(_msg("第二段。", True))
+    await asyncio.sleep(0.05)
+    want2 = int(round((11500 + 30) * SR / 1000.0))   # 切前 base 是上一次切点
+    check(samples[-1] == want2,
+          f"自带 is_final 的文本 final 也用切前 base（{samples[-1]} == {want2}）")
+    check(not c._cut_bases, "自带 is_final 的文本 final 消费切分记录")
 
     # 真正的流结束：finish() 之后才允许退出
     c._ending = True
@@ -164,10 +196,16 @@ async def _rebase_scenario() -> None:
     sent = json.loads(c.ws.sent[-1])
     check(sent == {"is_speaking": False}, "切分发的是 is_speaking=false")
     check(c.cuts == 1, "cuts 计数 +1")
-    # 切点之后服务端时间轴归零：30ms 应换算成 11.5s + 30ms
+    # 切分在途：服务端返回的切分相关消息仍用**切前**轴
+    want_cut = 1000 + int(round(30 * SR / 1000.0))
+    check(c.ms_to_sample(30) == want_cut,
+          f"切分在途用切前 base（{c.ms_to_sample(30)} == {want_cut}）")
+    # 收尾帧到达、切分记录出队后，新段的时间轴归零：30ms → 11.5s + 30ms
+    c._cut_bases.popleft()
     want = 1000 + int(round((11500 + 30) * SR / 1000.0))
     check(c.ms_to_sample(30) == want,
-          f"切分后毫秒值加回切点偏移（{c.ms_to_sample(30)} == {want}）")
+          f"切分收尾后毫秒值加回切点偏移（{c.ms_to_sample(30)} == {want}）")
+
     # 没有切分时行为不变
     c2 = AsrClient("ws://fake")
     c2.stream_t0 = 0
