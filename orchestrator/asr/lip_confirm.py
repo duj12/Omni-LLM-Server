@@ -126,6 +126,11 @@ class LipConfirmGate:
         self._seen_obs = False
         self._last_obs_wall: Optional[float] = None
         self._fail_open_flagged = False
+        #: 是否**曾经**收到过人脸观测（链路响应过）。冷启动（从未收到）
+        #: 不算链路故障，按「未确认」处理：挡住，等唇动；只有活过又停摆
+        #: 才失败开放。``valid=False`` 的观测同样算响应（见 ``observe``）。
+        self._ever_alive = False
+        self._cold_logged = False
         #: 最近的 ``valid & speaking`` 观测（会话采样轴，严格递增）。
         self._speak_hist: Deque[int] = deque()
         self._last_speak_sample = -(1 << 60)
@@ -173,19 +178,26 @@ class LipConfirmGate:
     def _link_alive(self, wall: float) -> bool:
         """人脸观测链路是否活着。
 
-        区分两种「没人脸」（与 ``lip_gate.py`` 同一条教训）：
+        区分三种「没人脸」：
           · 观测在流动但 ``valid=False``（画面里确实没人）⇒ 链路活，要求唇动；
-          · 一条观测都收不到 / 观测停摆 ⇒ 失败开放，不能把用户语音堵死。
+          · 冷启动：**从未**收到有效观测 ⇒ 不算链路故障，按未确认处理（挡住）；
+          · 曾经活过、之后停摆 ⇒ 失败开放，不能把用户语音堵死。
         """
         if not self._seen_obs or self._last_obs_wall is None:
             return False
-        return wall - self._last_obs_wall <= self._stale_s
+        alive = wall - self._last_obs_wall <= self._stale_s
+        if alive:
+            self._ever_alive = True
+        return alive
 
     def _note_link(self, alive: bool) -> None:
-        """fail-open 只在**进入**该状态时记一次，tick 里反复查询不刷统计。"""
+        """fail-open 只在**进入**该状态时记一次，tick 里反复查询不刷统计。
+
+        冷启动（从未收到观测）不计 fail-open —— 那不是链路故障。
+        """
         if alive:
             self._fail_open_flagged = False
-        elif not self._fail_open_flagged:
+        elif self._ever_alive and not self._fail_open_flagged:
             self._fail_open_flagged = True
             self.stats["fail_open_episodes"] += 1
 
@@ -254,8 +266,9 @@ class LipConfirmGate:
         p = self._pending
         if p is None:
             return ACT_NONE
+        alive = self._link_alive(wall)
         if (p.get("confirmed_at") is not None or self._motion
-                or not self._link_alive(wall)):
+                or (not alive and self._ever_alive)):
             self._pending = None
             self.stats["released_in_grace"] += 1
             if p.get("confirmed_at") is not None:
@@ -290,6 +303,8 @@ class LipConfirmGate:
         self._seen_obs = True
         self._last_obs_wall = now
         self._note_link(True)
+        # 收到任何观测（含 valid=False）都算链路响应过：此后停摆才是故障。
+        self._ever_alive = True
         if not (valid and speaking):
             return ACT_NONE
 
@@ -349,8 +364,13 @@ class LipConfirmGate:
             return self._seg_id, self._pending_action(now)
         if not self._link_alive(now):
             self._note_link(False)
-            self._seg_confirmed = True
-            self._seg_confirm_reason = "fail_open"
+            if self._ever_alive:
+                self._seg_confirmed = True
+                self._seg_confirm_reason = "fail_open"
+            elif not self._cold_logged:
+                self._cold_logged = True
+                logger.info("%s事件门控：冷启动（尚未收到任何人脸观测）"
+                            "⇒ 不放行，等唇动确认", self._tag)
             return self._seg_id, self._pending_action(now)
 
         lo = self._seg_start_sample - self._hold_samples
@@ -422,8 +442,13 @@ class LipConfirmGate:
         reason = self._seg_confirm_reason
         if not confirmed and not self._link_alive(now):
             self._note_link(False)
-            confirmed = True
-            reason = "fail_open"
+            if self._ever_alive:
+                confirmed = True
+                reason = "fail_open"
+            elif not self._cold_logged:
+                self._cold_logged = True
+                logger.info("%s事件门控：冷启动（尚未收到任何人脸观测）"
+                            "⇒ 不放行，等唇动确认", self._tag)
         if not confirmed:
             lo = t0 - self._final_hold_samples
             hi = t1 + self._lip_tail_samples
@@ -523,7 +548,8 @@ class LipConfirmGate:
             logger.info("%s事件门控：段#%d 宽限内迟到唇动 ⇒ 放行",
                         self._tag, p.get("seg_id"))
             return ACT_RELEASE
-        if self.mode != "off" and not self._link_alive(now):
+        alive = self._link_alive(now)
+        if self.mode != "off" and not alive and self._ever_alive:
             self._note_link(False)
             self._pending = None
             self.stats["released_in_grace"] += 1
@@ -555,8 +581,11 @@ class LipConfirmGate:
         now = self._wall(wall)
         alive = self._link_alive(now)
         self._note_link(alive)
-        if not alive:
+        if not alive and self._ever_alive:
+            # 曾活过、之后停摆 ⇒ 失败开放：不屏蔽（链路坏了不能把人话堵死）。
             return False
+        # 冷启动（从未收到任何人脸观测）不算链路故障 —— 继续按
+        # 「没有唇动证据」处理：屏蔽 partial、final 走暂挂。
         if self._active:
             # 已确认的当前段优先于上一段的暂挂/尾屏蔽：用户紧接着开口时
             # 不能因为上一句背景还在宽限期里就被压住。

@@ -83,12 +83,12 @@ export G1_FACE_DEBUG="${G1_FACE_DEBUG:-0}"
 #   off    = 关闭（纯 VAD，行为不变）
 #   shadow = 只记「本应切在何时」的日志，不发给 ASR（灰度观察）
 #   apply  = 真的切，后续音频走下一段识别
-# ⚠️ 默认 shadow：2026-12-01 回放实测，8773 的 speaking 结论**随喂帧率
-#    变化**（同一段 02bf：25Hz 在 11.12s 收；12.5Hz 11.76s；8.3Hz 12.60s），
-#    而编排的有效帧率只有 ~10Hz（两帧里约一帧被跳帧），于是「说完了」晚
-#    ~1s 才到，切点会落进背景人的话里 —— 见 asr/lip_cut.py 的 2026-12-01
-#    记录。等有效帧率/结论时延解决后再把默认改成 apply。
-export ORCH_LIP_CUT="${ORCH_LIP_CUT:-shadow}"
+# ⚠️ 2026-12-01 回放实测，8773 的 speaking 结论**随喂帧率变化**（同一段
+#    02bf：25Hz 在 11.12s 收；12.5Hz 11.76s；8.3Hz 12.60s），而编排的
+#    有效帧率只有 ~10Hz，于是「说完了」晚 ~1s 才到。2026-12-03 在 8104
+#    用 s-9c94 回放验证 apply：切点落在主说话人停说之后、背景段被正确
+#    挡住，暂定 apply。帧率/结论时延进一步改善后再回来复验。
+export ORCH_LIP_CUT="${ORCH_LIP_CUT:-apply}"
 export ORCH_LIP_CUT_ARM_MS="${ORCH_LIP_CUT_ARM_MS:-240}"
 export ORCH_LIP_CUT_SILENCE_MS="${ORCH_LIP_CUT_SILENCE_MS:-40}"
 export ORCH_LIP_CUT_COOLDOWN_MS="${ORCH_LIP_CUT_COOLDOWN_MS:-800}"
@@ -116,14 +116,15 @@ export ORCH_ASR_LIP_STALE_MS="${ORCH_ASR_LIP_STALE_MS:-1500}"
 #   state 换成静音快照。短句用「用户自己已确认过的电平」兜底。
 #   统一旁路：voice_only（没有人脸）/ moving（AGV 运动）与 off 同义 ——
 #   全部 ASR 结果直接下发。设计与参数见 orchestrator/asr/lip_confirm.py。
-#   off / shadow / apply（验证期默认 shadow，确认后改 apply）。
-export ORCH_LIP_CONFIRM="${ORCH_LIP_CONFIRM:-shadow}"
-export ORCH_LIP_CONFIRM_HOLD_MS="${ORCH_LIP_CONFIRM_HOLD_MS:-2500}"
-export ORCH_LIP_CONFIRM_FINAL_HOLD_MS="${ORCH_LIP_CONFIRM_FINAL_HOLD_MS:-800}"
+#   off / shadow / apply（2026-12-03 起默认 apply；窗口按 s-9c94 回放收紧）。
+#   冷启动（从未收到人脸观测）⇒ 挡住等唇动；曾活过后停摆才失败开放。
+export ORCH_LIP_CONFIRM="${ORCH_LIP_CONFIRM:-apply}"
+export ORCH_LIP_CONFIRM_HOLD_MS="${ORCH_LIP_CONFIRM_HOLD_MS:-800}"
+export ORCH_LIP_CONFIRM_FINAL_HOLD_MS="${ORCH_LIP_CONFIRM_FINAL_HOLD_MS:-300}"
 export ORCH_LIP_CONFIRM_GRACE_MS="${ORCH_LIP_CONFIRM_GRACE_MS:-600}"
 export ORCH_LIP_CONFIRM_TAIL_MS="${ORCH_LIP_CONFIRM_TAIL_MS:-1500}"
 export ORCH_LIP_CONFIRM_STALE_MS="${ORCH_LIP_CONFIRM_STALE_MS:-1500}"
-export ORCH_LIP_CONFIRM_LIP_TAIL_MS="${ORCH_LIP_CONFIRM_LIP_TAIL_MS:-1000}"
+export ORCH_LIP_CONFIRM_LIP_TAIL_MS="${ORCH_LIP_CONFIRM_LIP_TAIL_MS:-300}"
 # 短句能量画像（阈值先按实测值给，shadow 回放后用日志校准）
 export ORCH_LIP_CONFIRM_SHORT_MS="${ORCH_LIP_CONFIRM_SHORT_MS:-1200}"
 export ORCH_LIP_CONFIRM_SHORT_GRACE_MS="${ORCH_LIP_CONFIRM_SHORT_GRACE_MS:-2500}"
