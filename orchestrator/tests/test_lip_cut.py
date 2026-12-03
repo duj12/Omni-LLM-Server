@@ -212,9 +212,46 @@ async def _rebase_scenario() -> None:
     check(c2.ms_to_sample(1000) == SR, "未切分时 ms_to_sample 与原行为一致")
 
 
+def test_post_final() -> None:
+    print("①b 刚出 final：紧随的 false / 之前的 speaking 都归上一句")
+    ms = SR // 1000
+    g = LipCutGate(arm_ms=240, silence_ms=40, cooldown_s=0.8,
+                   post_final_ms=800)
+    g.segment_started()
+    # final 的音频结束于 5.0s，墙上时间 10.0s 到达
+    g.final_seen(5000 * ms, now=10.0)
+    # final 之前的 speaking（t=4.0s）不能拿来武装新段
+    check(not g.step(4000 * ms, True, True, now=10.1),
+          "t1 之前的 speaking 不武装新段")
+    check(not g.armed, "仍未武装")
+    # final 之后很短的 false 归刚刚的 final，不切
+    check(not g.step(5100 * ms, True, False, now=10.2),
+          "final 之后的短暂 false 不触发切分")
+    check(not g.step(5200 * ms, True, False, now=10.3),
+          "持续 false 仍在归属窗口内也不切")
+    # t1 之后真正重新开口：恢复正常判定（可武装）
+    g.step(5400 * ms, True, True, now=10.4)
+    g.step(5640 * ms, True, True, now=10.6)
+    check(g.armed, "t1 之后重新开口可正常武装")
+    check(g.step(5700 * ms, True, False, now=10.7) is False,
+          "武装后静音第一帧只记起点")
+    check(g.step(5740 * ms, True, False, now=10.7),
+          "武装后静音满 40ms 正常切分")
+
+    # 归属窗口过后（>800ms）即使没有新开口也恢复正常判定
+    g2 = LipCutGate(arm_ms=240, silence_ms=40, cooldown_s=0.8,
+                    post_final_ms=800)
+    g2.segment_started()
+    g2.final_seen(5000 * ms, now=20.0)
+    g2.step(6000 * ms, True, True, now=21.0)
+    g2.step(6240 * ms, True, True, now=21.2)
+    check(g2.armed, "归属窗口过后恢复普通判定（可正常武装）")
+
+
 def main() -> None:
     asyncio.run(_scenario_runner())
     test_gate()
+    test_post_final()
     print()
     if _failures:
         print(f"[FAIL] {len(_failures)} 项未通过")

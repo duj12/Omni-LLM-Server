@@ -78,6 +78,7 @@ class LipConfirmGate:
                  lip_tail_ms: int = 1000,
                  short_ms: int = 1200,
                  short_grace_ms: int = 2500,
+                 short_level: bool = True,
                  level_tol_db: float = 6.0,
                  cold_dbfs: float = -45.0,
                  floor_margin_db: float = 10.0,
@@ -109,6 +110,9 @@ class LipConfirmGate:
         self._lip_tail_s = _s(lip_tail_ms)
         self._short_s = _s(short_ms)
         self._short_grace_s = _s(short_grace_ms)
+        #: 短句能量兜底开关。关掉之后短句与长段一样**只看唇动**：
+        #: final 里没有唇动证据就暂挂等迟到唇动（不再按电平直接放行）。
+        self._short_level = bool(short_level)
         # 会话采样轴上的窗口（与 FaceObservation.t / ASR ms_to_sample 同轴）
         self._hold_samples = int(self._hold_s * SR)
         self._final_hold_samples = int(self._final_hold_s * SR)
@@ -469,7 +473,7 @@ class LipConfirmGate:
             return finish("post", reason)
 
         # ---- 短句能量兜底（与用户自己已经确认过的电平比）----
-        if short and self._level_ok(peak_db, floor_db):
+        if self._short_level and short and self._level_ok(peak_db, floor_db):
             self.stats["confirmed_short_level"] += 1
             logger.info(
                 "%s事件门控：段#%d 短句能量确认 [%.2f,%.2f]s peak=%s "

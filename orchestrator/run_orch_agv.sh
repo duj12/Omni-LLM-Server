@@ -94,8 +94,14 @@ export G1_FACE_DEBUG="${G1_FACE_DEBUG:-0}"
 #    挡住，暂定 apply。帧率/结论时延进一步改善后再回来复验。
 export ORCH_LIP_CUT="${ORCH_LIP_CUT:-apply}"
 export ORCH_LIP_CUT_ARM_MS="${ORCH_LIP_CUT_ARM_MS:-240}"
-export ORCH_LIP_CUT_SILENCE_MS="${ORCH_LIP_CUT_SILENCE_MS:-40}"
+# 触发静音：**必须持续** 300ms 才算切。40ms 会把用户说完后的尾音
+# （呼吸/回声）切成一个新段，模型在那段上会幻觉出 "Hello"/"你。"。
+# 背景人立即接话时唇动会持续 False，300ms 仍能切（s-02bf：11.12 停、
+# 11.3 背景接话，11.44 切分，背景段被正确丢弃；2026-12-03 实测）。
+export ORCH_LIP_CUT_SILENCE_MS="${ORCH_LIP_CUT_SILENCE_MS:-300}"
 export ORCH_LIP_CUT_COOLDOWN_MS="${ORCH_LIP_CUT_COOLDOWN_MS:-800}"
+# final 之后的归属窗口：这段很短的 speaking=False 归刚刚的 final，不切新段
+export ORCH_LIP_CUT_POST_FINAL_MS="${ORCH_LIP_CUT_POST_FINAL_MS:-800}"
 
 # 唇动门控（ASR 上行）：主说话人没在说时把送 ASR 的音频换成静音，
 # 背景人声根本进不了 ASR（lip_cut 只是让段提前结束，背景仍会被识别）。
@@ -132,6 +138,9 @@ export ORCH_LIP_CONFIRM_LIP_TAIL_MS="${ORCH_LIP_CONFIRM_LIP_TAIL_MS:-300}"
 # 短句能量画像（阈值先按实测值给，shadow 回放后用日志校准）
 export ORCH_LIP_CONFIRM_SHORT_MS="${ORCH_LIP_CONFIRM_SHORT_MS:-1200}"
 export ORCH_LIP_CONFIRM_SHORT_GRACE_MS="${ORCH_LIP_CONFIRM_SHORT_GRACE_MS:-2500}"
+# 1 = 短句可按电平画像直接放行；0 = 短句也只看唇动（AGV 默认 0，
+# 2026-12-03 实测唇动时间精度已够，能量兜底会把句尾残段一并放行）
+export ORCH_LIP_CONFIRM_SHORT_LEVEL="${ORCH_LIP_CONFIRM_SHORT_LEVEL:-0}"
 export ORCH_LIP_CONFIRM_LEVEL_TOL_DB="${ORCH_LIP_CONFIRM_LEVEL_TOL_DB:-6.0}"
 export ORCH_LIP_CONFIRM_COLD_DBFS="${ORCH_LIP_CONFIRM_COLD_DBFS:--45.0}"
 export ORCH_LIP_CONFIRM_FLOOR_MARGIN_DB="${ORCH_LIP_CONFIRM_FLOOR_MARGIN_DB:-10.0}"
@@ -251,10 +260,10 @@ echo "  端口            = $PORT" >&2
 echo "  Agent gRPC      = $ORCH_AGENT_GRPC（每会话独立 Interact）" >&2
 echo "  Omni            = $ORCH_OMNI_URL" >&2
 echo "  人脸            = ${ORCH_FACE_SERVICE_URL:-本地 .so（仅单会话）}（音频 = $ORCH_FACE_AUDIO，回退 = $ORCH_FACE_AUDIO_FALLBACK，流水线在途 = $ORCH_FACE_MAX_INFLIGHT）" >&2
-echo "  唇动切分        = $ORCH_LIP_CUT（武装 ${ORCH_LIP_CUT_ARM_MS}ms / 静音 ${ORCH_LIP_CUT_SILENCE_MS}ms / 冷却 ${ORCH_LIP_CUT_COOLDOWN_MS}ms）" >&2
+echo "  唇动切分        = $ORCH_LIP_CUT（武装 ${ORCH_LIP_CUT_ARM_MS}ms / 静音 ${ORCH_LIP_CUT_SILENCE_MS}ms / 冷却 ${ORCH_LIP_CUT_COOLDOWN_MS}ms / final 归属 ${ORCH_LIP_CUT_POST_FINAL_MS}ms）" >&2
 echo "  唇动门控(ASR)   = $ORCH_ASR_LIP_GATE（保持 ${ORCH_ASR_LIP_HOLD_MS}ms / 前导 ${ORCH_ASR_LIP_PREROLL_MS}ms / 过期 ${ORCH_ASR_LIP_STALE_MS}ms）" >&2
 echo "  事件唇动确认    = $ORCH_LIP_CONFIRM（起点前 ${ORCH_LIP_CONFIRM_HOLD_MS}ms / 段末前 ${ORCH_LIP_CONFIRM_FINAL_HOLD_MS}ms / 宽限 ${ORCH_LIP_CONFIRM_GRACE_MS}ms / 尾 ${ORCH_LIP_CONFIRM_TAIL_MS}ms / 过期 ${ORCH_LIP_CONFIRM_STALE_MS}ms）" >&2
-echo "  短句能量兜底    = 短句 ${ORCH_LIP_CONFIRM_SHORT_MS}ms / 宽限 ${ORCH_LIP_CONFIRM_SHORT_GRACE_MS}ms / 偏差 ${ORCH_LIP_CONFIRM_LEVEL_TOL_DB}dB / 冷启动 ${ORCH_LIP_CONFIRM_COLD_DBFS}dBFS" >&2
+echo "  短句能量兜底    = ${ORCH_LIP_CONFIRM_SHORT_LEVEL}（0=只看唇动）短句 ${ORCH_LIP_CONFIRM_SHORT_MS}ms / 宽限 ${ORCH_LIP_CONFIRM_SHORT_GRACE_MS}ms / 偏差 ${ORCH_LIP_CONFIRM_LEVEL_TOL_DB}dB / 冷启动 ${ORCH_LIP_CONFIRM_COLD_DBFS}dBFS" >&2
 echo "  AGV 运动信号    = ${ORCH_AGV_MOTION:-动态}（运动 = 同 voice_only 的旁路语义：不依赖人脸，全部 ASR 结果下发）" >&2
 echo "  python          = $PY" >&2
 echo "  音视频转储      = $ORCH_DUMP_AUDIO" >&2

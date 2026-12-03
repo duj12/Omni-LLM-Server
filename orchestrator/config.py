@@ -447,6 +447,11 @@ class Settings:
     #: 切一次之后的冷却（毫秒），冷却期内不重复触发。
     lip_cut_cooldown_ms: int = field(default_factory=lambda: int(os.environ.get(
         "ORCH_LIP_CUT_COOLDOWN_MS", "800")))
+    #: 刚出 final 的归属窗口（毫秒）：final 之后这段很短的 speaking=False
+    #: 属于刚刚的 final（唇动滞后），不拿它切新段；t1 之前的 speaking 也
+    #: 不能用来武装新段。窗口过去或 t1 之后真正重新开口才恢复正常判定。
+    lip_cut_post_final_ms: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_LIP_CUT_POST_FINAL_MS", "800")))
     #: **唇动门控**（ASR 上行）：主说话人没在说时，把送 ASR 的音频换成
     #: 静音。与 ``lip_cut`` 的区别：那个只是让 ASR 提前分段，背景人声
     #: 照样被识别；这个让背景人声**根本进不了** ASR。
@@ -500,6 +505,12 @@ class Settings:
     #: 能量模糊的短句暂挂多久等迟到唇动（比长段的 grace 长）。
     lip_confirm_short_grace_ms: int = field(default_factory=lambda: int(
         os.environ.get("ORCH_LIP_CONFIRM_SHORT_GRACE_MS", "2500")))
+    #: 短句能量兜底总开关：1 = 峰值落在用户电平画像内就直接放行（默认，
+    #: 防 CAST-ASD 对 1~2 个字整段不翻转）；0 = 短句也只看唇动，没有
+    #: 唇动证据就暂挂等迟到唇动，电平只用于学画像、不再单独放行。
+    lip_confirm_short_level: bool = field(default_factory=lambda: str(
+        os.environ.get("ORCH_LIP_CONFIRM_SHORT_LEVEL", "1")).strip()
+        not in ("0", "false", "off", ""))
     #: 短句峰值与「用户自己已确认电平」的允许偏差（dB）。
     lip_confirm_level_tol_db: float = field(default_factory=lambda: float(
         os.environ.get("ORCH_LIP_CONFIRM_LEVEL_TOL_DB", "6.0")))
