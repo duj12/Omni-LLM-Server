@@ -376,6 +376,7 @@ class OrchestratorSession:
             arm_ms=int(_lc("lip_cut_arm_ms", 240)),
             silence_ms=int(_lc("lip_cut_silence_ms", 40)),
             cooldown_s=float(_lc("lip_cut_cooldown_ms", 800)) / 1000.0,
+            post_final_ms=int(_lc("lip_cut_post_final_ms", 800)),
         )
         #: 当前 ASR 段是否活跃（收到过 2pass-online、尚未 offline）。
         #: 段已经关了还发 is_speaking=false 会得到空 final，把状态清零。
@@ -421,6 +422,8 @@ class OrchestratorSession:
                 lip_tail_ms=int(_lc("lip_confirm_lip_tail_ms", 1000)),
                 short_ms=int(_lc("lip_confirm_short_ms", 1200)),
                 short_grace_ms=int(_lc("lip_confirm_short_grace_ms", 2500)),
+                short_level=(str(_lc("lip_confirm_short_level", True)).strip()
+                             .lower() not in ("0", "false", "off", "")),
                 level_tol_db=float(_lc("lip_confirm_level_tol_db", 6.0)),
                 cold_dbfs=float(_lc("lip_confirm_cold_dbfs", -45.0)),
                 floor_margin_db=float(
@@ -2005,6 +2008,8 @@ class OrchestratorSession:
             t1 = self.asr.ms_to_sample(fin["end_ms"])
             if t1 <= t0:
                 t1 = max(t0 + 1, self.clock.now())
+            # 唇动切分：这句 final 之后的短暂 speaking=False 归它，不切新段
+            self._lip_cut_gate.final_seen(t1, time.monotonic())
 
             # ---- 事件级唇动确认：这一段是不是主说话人说的？----
             # 能量证据同步取自觉察好的原始 mic 电平历史（零网络开销）。

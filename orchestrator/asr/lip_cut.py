@@ -51,6 +51,23 @@
 平滑，我们这边无法补偿）。10Hz 下晚 ~1s，切点已经落进背景人的话里，
 所以 ``run_orch_agv.sh`` 默认 ``shadow``：先观察日志里的 ``t=``，等
 有效帧率或服务端时延解决后，再 ``ORCH_LIP_CUT=apply``。
+
+## ⚠️ 2026-12-03：静音 40ms 太短，会把句尾残段切出来
+
+回放 ``s-6135b3b2a0df`` 时，用户说完后的尾音（呼吸/回声，peak 比用户低
+10~20dB）在 ``is_speaking=false`` 之后被单独识别成一段，离线模型在
+这 0.3~0.6s 的低信噪段上幻觉出 ``Hello。`` / ``你。``，把回答的话轮
+抢掉。40ms 的静音窗意味着「用户刚停 40ms」就切，正好把这段尾巴切出去。
+
+改为：
+
+  · **静音窗 300ms**（``ORCH_LIP_CUT_SILENCE_MS`` 默认值）：短暂的
+    尾 False 不再切，VAD 自己收句；背景人立即接话时唇动持续 False，
+    300ms 仍能切（``s-02bf``：11.12 停、11.3 背景接话、11.44 切分，
+    背景段被正确丢弃）。
+  · **final 归属窗 800ms**（``ORCH_LIP_CUT_POST_FINAL_MS``）：刚出 final
+    后的短暂 speaking=False 属于这句 final；``t1`` 之前的 speaking 也
+    不会拿去武装新段（``final_seen``）。
 """
 from __future__ import annotations
 
@@ -64,15 +81,23 @@ class LipCutGate:
     """纯状态机（不碰网络、不碰日志），便于离线单测。"""
 
     def __init__(self, *, arm_ms: int = 240, silence_ms: int = 40,
-                 cooldown_s: float = 0.8, sr: int = SR) -> None:
+                 cooldown_s: float = 0.8, post_final_ms: int = 800,
+                 sr: int = SR) -> None:
         self._arm_samples = max(0, int(arm_ms) * sr // 1000)
         self._silence_samples = max(0, int(silence_ms) * sr // 1000)
         self._cooldown_s = max(0.0, float(cooldown_s))
+        self._post_final_s = max(0.0, float(post_final_ms) / 1000.0)
         self._active = False
         self._armed = False
         self._speak_t0: Optional[int] = None
         self._silent_t0: Optional[int] = None
         self._last_fire = float("-inf")
+        # ---- 「刚出一个 final」的归属窗口 ----
+        # 用户说完后 CAST-ASD 的 speaking 还会再迟一小段 False；这段 False
+        # 属于**刚刚的 final**，不是「下一段也结束了」的证据。
+        self._post_final = False
+        self._final_t1 = -1
+        self._final_wall = float("-inf")
 
     # ------------------------------------------------------------------ #
 
@@ -98,12 +123,35 @@ class LipCutGate:
         self._speak_t0 = None
         self._silent_t0 = None
 
+    def final_seen(self, t1_sample: int, now: Optional[float] = None) -> None:
+        """ASR 刚产出一个 final（音频结束于 ``t1_sample``）。
+
+        之后很短的一段 ``speaking=False`` 是**这句 final 的尾巴**（唇动
+        结论有滞后），不能拿来当「新段也说完」的切分依据；``t1`` 之前的
+        speaking 也不能用来武装新段。只有**音频时间在 t1 之后**重新开口，
+        或归属窗口（``post_final_ms``）过去，才恢复正常判定。
+        """
+        self._final_t1 = max(self._final_t1, int(t1_sample))
+        self._final_wall = time.monotonic() if now is None else float(now)
+        self._post_final = True
+        self._armed = False
+        self._speak_t0 = None
+        self._silent_t0 = None
+
     def step(self, t: int, valid: bool, speaking: bool,
              now: Optional[float] = None) -> bool:
         """喂一帧观测。返回 ``True`` = 现在该切。"""
+        now = time.monotonic() if now is None else float(now)
+        # ---- 刚出 final：紧随其后的 false / 之前的 speaking 都归它 ----
+        if self._post_final:
+            if now - self._final_wall > self._post_final_s:
+                self._post_final = False
+            elif speaking and int(t) > self._final_t1:
+                self._post_final = False       # 真正的新开口
+            else:
+                return False                  # 这一帧沿用上一段 final 的归属
         if not self._active:
             return False
-        now = time.monotonic() if now is None else float(now)
         if now - self._last_fire < self._cooldown_s:
             return False
         if not valid:
