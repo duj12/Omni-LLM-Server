@@ -750,6 +750,7 @@ def build_face(sess: OrchestratorSession, cfg: Settings) -> None:
                 pcm8=cfg.face_pcm8,
                 audio_mode=cfg.face_audio,
                 wav_fallback=cfg.face_audio_fallback,
+                max_inflight=cfg.face_max_inflight,
             )
         except Exception as exc:  # noqa: BLE001
             logger.error("远端人脸装配失败（%s: %s）—— 本会话降级为无人脸",

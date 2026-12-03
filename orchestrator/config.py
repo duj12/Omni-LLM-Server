@@ -422,6 +422,11 @@ class Settings:
     #: （``speaking=false``，人脸/身份仍工作）；``none`` = 停止发帧。
     face_audio_fallback: str = field(default_factory=lambda: os.environ.get(
         "ORCH_FACE_AUDIO_FALLBACK", "silence").strip().lower())
+    #: wav（8773）**流水线**在途上限：帧按视频节奏写出、**不等回执**，
+    #: 在途数只用来限制积压（服务端慢时队列先攒着，而不是卡住发送节拍）。
+    #: 4 ≈ 200ms 的余量（8773 单帧 45~65ms）。0/负数按 1 处理。
+    face_max_inflight: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_FACE_MAX_INFLIGHT", "4")))
     #: **唇动切分**：用 8773 的多模态「主说话人是否在说话」结论，在用户
     #: 停下时给 ASR 发一次 ``is_speaking=false``，把当前 VAD 段提前收尾。
     #: 纯 VAD 只管能量停顿：说完一句、背景有人马上接话时会把两句合成一段。

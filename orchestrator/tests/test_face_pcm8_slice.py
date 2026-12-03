@@ -21,6 +21,9 @@
     多带一些，音频供给=消耗，不积压、不触发重同步
   · 音频中断后：缓冲空了就不再发（缺 PCM 的 detect 会被 422）
 
+wav（8773）另验一条：**发帧不等回执**。服务端「很慢」时帧照发，在途
+数量有界（``max_inflight``），回执迟到后按发送顺序回填到各自的帧时刻。
+
     python -m orchestrator.tests.test_face_pcm8_slice
 """
 from __future__ import annotations
@@ -96,18 +99,36 @@ def windows(sent):
     return out, joined, bad_ts
 
 
+def fake_pipe(prov, hold: bool = False) -> dict:
+    """替换 wav 流水线传输：记录 payload，回执**立即到齐**（``hold`` 时不到）。
+
+    返回 ``{"sent": [...payload], "pending": [...回执]}``。
+    """
+    state: dict = {"sent": [], "pending": [], "hold": hold}
+
+    def send(path, payload):
+        state["sent"].append(payload)
+        if not state["hold"]:
+            state["pending"].append({"valid": True, "dwell_ms": 0})
+
+    def pop():
+        out, state["pending"] = state["pending"], []
+        return out
+
+    prov._pipe_send_json = send
+    prov._pipe_pop_responses = pop
+    # /face/close 等仍走 http.client 那条路
+    prov._post = lambda path, payload, timeout=None: {"valid": True}
+    return state
+
+
 def drive_wav(frame_ms: int, dur_ms: int, block_ms: int = 100,
               stop_audio_ms: int | None = None, start_audio_ms: int = 0):
     """同 ``drive``，但走 8773 的 wav 模式（喂 AEC 后单声道）。"""
     prov = RemoteFaceProvider("http://127.0.0.1:9", session_id="wavslice",
                               audio_mode="wav")
-    sent = []
-
-    def fake_post(path, payload, timeout=None):
-        sent.append(payload)
-        return {"valid": True, "dwell_ms": 0}
-
-    prov._post = fake_post
+    state = fake_pipe(prov)
+    sent = state["sent"]
 
     stream = np.zeros(0, dtype="<i2")
     nxt_block = 0
@@ -221,8 +242,7 @@ def main() -> None:
     print("⑥ wav：帧积压有界（音频一直不来也不会无限涨）")
     prov = RemoteFaceProvider("http://127.0.0.1:9", session_id="wavback",
                               audio_mode="wav")
-    prov._post = lambda path, payload, timeout=None: {
-        "valid": True, "dwell_ms": 0}
+    fake_pipe(prov)
     for i in range(80):
         prov.process(JPEG, i * 640)
     check(len(prov._wav_frames) <= rpmod._WAV_MAX_FRAMES,
@@ -251,6 +271,29 @@ def main() -> None:
     check(backlog <= 2 * BLOCK_SAMPLES,
           f"稳态积压 ≤ 2 块（{backlog} 采样）")
     check(not prov._wav_need_resync, "没有触发重同步")
+
+    print("⑨ wav 流水线：发帧不等回执，在途有界，回执按发送顺序映射")
+    prov = RemoteFaceProvider("http://127.0.0.1:9", session_id="wavpipe",
+                              audio_mode="wav", max_inflight=3)
+    state = fake_pipe(prov, hold=True)      # 服务端「很慢」：回执一直不到
+    for t in range(0, 400, 40):
+        if t % 100 == 0:
+            prov.set_wav_mono(np.full(BLOCK_SAMPLES, 0.01, dtype=np.float32))
+        prov.process(JPEG, t * 16)          # 不等回执 ⇒ 不会在这里卡住
+    check(len(state["sent"]) == 3,
+          f"在途打满即停（发了 {len(state['sent'])} 帧，上限 3）")
+    check(prov.drain_observations() == [], "回执没到 ⇒ 没有观测")
+    # 回执迟到：三帧的观测按**发送顺序**映射回各自的帧时刻
+    state["pending"] = [{"valid": True, "dwell_ms": 0}] * len(state["sent"])
+    done = prov.drain_observations()
+    check(len(done) == 3, f"回执到齐后回收 3 条观测（{len(done)}）")
+    check([o.t for o in done] == [640, 1280, 1920],
+          f"观测 t 按发送顺序回填（{[o.t for o in done]}）")
+    check(prov.frames_sent == 3, "frames_sent 在回执到达时计数")
+    # 在途腾空 ⇒ 下一帧立刻把积压的队列补发出去（不需要等回执）
+    prov.process(JPEG, 400 * 16)
+    check(len(state["sent"]) > 3,
+          f"在途腾空后继续发送（{len(state['sent'])} 帧）")
 
     print()
     if _failures:

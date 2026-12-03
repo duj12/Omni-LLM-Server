@@ -73,6 +73,10 @@ export ORCH_FACE_AUDIO="${ORCH_FACE_AUDIO:-wav}"
 # wav 模式下 AEC 断流时的回退：silence = 补静音保持 25Hz（人脸/身份仍
 # 工作，speaking=false）；none = 停止发帧。mic 回退会带回 TTS 回声。
 export ORCH_FACE_AUDIO_FALLBACK="${ORCH_FACE_AUDIO_FALLBACK:-silence}"
+# wav（8773）**流水线**：帧按视频节奏写出，**不等回执**（8773 单帧
+# 45~65ms，串行发只能到 15~20Hz 且间隔随回执抖动）。在途上限只用来
+# 限制积压；4 ≈ 200ms 余量，服务端慢时最多积 4 帧，不会卡住发送节拍。
+export ORCH_FACE_MAX_INFLIGHT="${ORCH_FACE_MAX_INFLIGHT:-4}"
 # 8PCM 门控（8768/8769）：wav 模式下**关**。录制仍由 ORCH_DUMP_PCM8 单独
 # 决定要不要客户端送 8ch（dump_pcm8 默认 1），两者互不影响。
 export ORCH_FACE_PCM8="${ORCH_FACE_PCM8:-0}"
@@ -246,7 +250,7 @@ echo "106 AGV 编排：IC = 进程内 vendor/interactioncore（每会话一份 E
 echo "  端口            = $PORT" >&2
 echo "  Agent gRPC      = $ORCH_AGENT_GRPC（每会话独立 Interact）" >&2
 echo "  Omni            = $ORCH_OMNI_URL" >&2
-echo "  人脸            = ${ORCH_FACE_SERVICE_URL:-本地 .so（仅单会话）}（音频 = $ORCH_FACE_AUDIO，回退 = $ORCH_FACE_AUDIO_FALLBACK）" >&2
+echo "  人脸            = ${ORCH_FACE_SERVICE_URL:-本地 .so（仅单会话）}（音频 = $ORCH_FACE_AUDIO，回退 = $ORCH_FACE_AUDIO_FALLBACK，流水线在途 = $ORCH_FACE_MAX_INFLIGHT）" >&2
 echo "  唇动切分        = $ORCH_LIP_CUT（武装 ${ORCH_LIP_CUT_ARM_MS}ms / 静音 ${ORCH_LIP_CUT_SILENCE_MS}ms / 冷却 ${ORCH_LIP_CUT_COOLDOWN_MS}ms）" >&2
 echo "  唇动门控(ASR)   = $ORCH_ASR_LIP_GATE（保持 ${ORCH_ASR_LIP_HOLD_MS}ms / 前导 ${ORCH_ASR_LIP_PREROLL_MS}ms / 过期 ${ORCH_ASR_LIP_STALE_MS}ms）" >&2
 echo "  事件唇动确认    = $ORCH_LIP_CONFIRM（起点前 ${ORCH_LIP_CONFIRM_HOLD_MS}ms / 段末前 ${ORCH_LIP_CONFIRM_FINAL_HOLD_MS}ms / 宽限 ${ORCH_LIP_CONFIRM_GRACE_MS}ms / 尾 ${ORCH_LIP_CONFIRM_TAIL_MS}ms / 过期 ${ORCH_LIP_CONFIRM_STALE_MS}ms）" >&2
