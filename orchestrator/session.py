@@ -1983,6 +1983,20 @@ class OrchestratorSession:
                     self._emit_asr_partial(msg, st, force=True)
                 return
 
+            # ---- 独立 TurnSense 帧（服务端当前形态：没有 mode）----
+            # 服务端把 TurnSense 判决挂在一条**只有 turnsense 字段、无文本、
+            # mode 为空**的消息上（`handle_result` 只在有文本时才写 mode）。
+            # ⚠️ 不能改服务端去加 `mode="turnsense"`（asr-api 只认既有 mode
+            # 值），所以这里按**字段**识别。它不是一段 final —— 走下面的
+            # final 路径会下发空 AsrFinal 并清空 `_asr_online_text`，现象是
+            # 同一句话在 TurnSense 判决点被切成两句、后半句从判决点重新显示。
+            ts = extract_turnsense(msg)
+            if (ts is not None and not mode
+                    and not str(msg.get("text") or "").strip()):
+                if not self._asr_masked():
+                    self._post_turnsense(ts)
+                return
+
             # 2pass-offline（最终结果）。⚠️ turnsense 也可能**嵌在这条消息里**
             # （流结束的收尾帧走这条路径，没有独立的 mode=turnsense 消息）——
             # 早先只认独立消息，漏掉了它。
