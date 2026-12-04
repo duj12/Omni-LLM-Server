@@ -6,8 +6,8 @@
 
   · 每帧观测是否触发 face.state（节流到 ~10Hz）
   · face.state 是否携带 框/置信度/唇动/唤醒/身份
-  · 每帧观测**不进** downstream（控制流不被 25Hz 淹没）
-  · 唤醒/唇动/身份仍正常进 downstream
+  · 唇动**逐帧转发**（25Hz，t0 == t1 == 该帧采样时刻），不做 100ms 聚合
+  · 唤醒/身份仍正常进 downstream
 
     python -m orchestrator.tests.test_face_display
 """
@@ -99,6 +99,10 @@ def main() -> int:
     check(len(obs_list) == len(script), f"每帧都有观测回调（{len(obs_list)}/{len(script)}）")
     check(len(wakes) >= 1, f"唤醒事件正常（{len(wakes)}）")
     check(any(e.speaking for e in lips), "唇动事件里有说话")
+    check(len(lips) == len(obs_list),
+          f"唇动逐帧转发（{len(lips)} 条 / {len(obs_list)} 帧）")
+    check(all(e.t0 == e.t1 == o.t for e, o in zip(lips, obs_list)),
+          "每条唇动的 t0 == t1 == 该帧采样时刻（无 100ms 聚合）")
     check(w.stats.frames_dropped == 0, f"无丢帧（{w.stats.frames_dropped}）")
 
     print("=" * 66)
@@ -129,7 +133,10 @@ def main() -> int:
         # 模拟一帧观测
         sess._last_face = {"valid": True, "box": [1, 2, 3, 4], "score": 0.9,
                            "speaking": True, "lip": "SPEAKING",
-                           "interacting": True, "person_id": -1}
+                           "interacting": True, "person_id": -1,
+                           # `_live_identity` 要能证明是同一张脸：无 track 时
+                           # 退回比 uid，fixture 必须带上它。
+                           "uid": "abc"}
         sess._last_face_push = 0.0
         sess._push_face_display()
         sess._last_identity = {"name": "张三", "uid": "abc", "person_id": 3,

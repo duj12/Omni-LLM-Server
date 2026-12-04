@@ -7,8 +7,8 @@
 背压策略：队列 ``maxsize=3``，满则**丢最旧**帧（新帧对唇动状态更有价值，
 40ms 前的陈旧帧没有意义），并计数。**永不 await、永不阻塞 mic ingest**。
 
-唇动信号以 **10Hz** 发出（每 100ms 音频窗聚合一次），但 ``False→True``
-的说话跳变立即发出（barge-in 边沿）。
+唇动信号**逐帧转发**（8773 的 ``g1-face-asd`` 本来就是 25Hz 每帧一个
+结论）：``LipEvent.t0 = t1 = 该帧的会话采样时刻``，不做 100ms 聚合。
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import logging
 import queue
 import threading
 import time
-from typing import Callable, List, Optional
+from typing import Callable, Optional
 
 from .signals import (
     FaceObservation,
@@ -24,13 +24,10 @@ from .signals import (
     IdentityEvent,
     LipEvent,
     WakeEvent,
-    aggregate_lip,
 )
 
 logger = logging.getLogger(__name__)
 
-# 唇动聚合窗口（对齐音频网格）
-LIP_WINDOW_SAMPLES = 1600   # 100ms @16k
 SR = 16000
 
 
@@ -47,8 +44,7 @@ class FaceWorker:
                  on_identity: Optional[Callable[[IdentityEvent], None]] = None,
                  on_obs: Optional[Callable[[FaceObservation], None]] = None,
                  on_state: Optional[Callable[[dict], None]] = None,
-                 queue_maxsize: int = 3,
-                 lip_immediate_edge: bool = True) -> None:
+                 queue_maxsize: int = 3) -> None:
         self.provider = provider
         self.on_wake = on_wake
         self.on_lip = on_lip
@@ -59,7 +55,6 @@ class FaceWorker:
         # on_state：G1 的每帧 state，**只在刷新时发**（≈208ms 一次，不是每帧）。
         # 与 on_obs 的区别就是这一点 —— 想要"每帧都有"的东西请用 on_obs。
         self.on_state = on_state
-        self.lip_immediate_edge = lip_immediate_edge
 
         self._q: "queue.Queue[Optional[tuple]]" = queue.Queue(maxsize=queue_maxsize)
         self._thread: Optional[threading.Thread] = None
@@ -72,10 +67,6 @@ class FaceWorker:
         self._peak_conf = 0.0
         self._conf_sum = 0.0
         self._conf_n = 0
-        # 唇动聚合
-        self._lip_buf: List[FaceObservation] = []
-        self._lip_win_start: Optional[int] = None
-        self._last_speaking = False
         # 上次发出去的 state_seq，用来判断 state 是否刷新
         self._last_state_seq = -1
 
@@ -133,7 +124,6 @@ class FaceWorker:
             except queue.Empty:
                 # 空闲时也要收流水线回执：发帧不等回执模式下，观测可能
                 # 在「这一帧发出之后、下一帧到来之前」到齐。
-                self._flush_lip_window()
                 self._pump_provider_results()
                 continue
             if item is None:
@@ -156,7 +146,6 @@ class FaceWorker:
             self._handle_observation(obs)
 
         self._pump_provider_results()
-        self._flush_lip_window()
 
     def _pump_provider_results(self) -> None:
         """取走 provider 异步到达的观测（没有该接口的 provider 恒空）。"""
@@ -239,35 +228,16 @@ class FaceWorker:
         self._push_lip(obs)
 
     def _push_lip(self, obs: FaceObservation) -> None:
-        """按 100ms 音频窗聚合唇动状态。"""
-        # 说话跳变立即发（barge-in 边沿，100ms 很关键）
-        if self.lip_immediate_edge and obs.speaking and not self._last_speaking:
-            self._last_speaking = True
-            self._flush_lip_window(force_edge=True)
-            self._safe(self.on_lip, LipEvent(
-                t0=obs.t, t1=obs.t, speaking=True, lip_state=obs.lip_state,
-                confidence=obs.score,
-            ))
-        self._last_speaking = obs.speaking
-
-        w = obs.t // LIP_WINDOW_SAMPLES
-        if self._lip_win_start is None:
-            self._lip_win_start = w
-        if w != self._lip_win_start:
-            self._flush_lip_window()
-            self._lip_win_start = w
-        self._lip_buf.append(obs)
-
-    def _flush_lip_window(self, force_edge: bool = False) -> None:
-        if not self._lip_buf:
-            return
-        buf, self._lip_buf = self._lip_buf, []
-        if force_edge:
-            return  # 边沿事件已单独发出，不重复
-        t0 = (self._lip_win_start or 0) * LIP_WINDOW_SAMPLES
-        ev = aggregate_lip(buf, t0, t0 + LIP_WINDOW_SAMPLES)
-        if ev is not None:
-            self._safe(self.on_lip, ev)
+        """逐帧转发唇动结论（8773 本身就是 25Hz，每帧一条）。"""
+        try:
+            tid = int(obs.track_id) if obs.track_id is not None else 0
+        except (TypeError, ValueError):
+            tid = 0
+        self._safe(self.on_lip, LipEvent(
+            t0=obs.t, t1=obs.t, track_id=tid,
+            speaking=obs.speaking, lip_state=obs.lip_state,
+            confidence=obs.score,
+        ))
 
     @staticmethod
     def _safe(fn, arg) -> None:

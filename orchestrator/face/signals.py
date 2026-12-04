@@ -8,14 +8,13 @@
     结果回填 ``g1_face_set_person_id``。
   · **唇动** —— ``out.speaking`` / ``out.lip_state``（SILENT/SPEAKING/GAP）。
 
-唇动信号以 **10Hz** 发出（每个 100ms 音频窗一条，聚合其中 ~2-3 帧），
-与音频网格对齐，下游不需要更多。**唯一例外**：``False→True`` 的说话
-跳变立即发出（barge-in 边沿，100ms 很关键）。
+唇动信号**逐帧发出**（8773 的 ``g1-face-asd`` 每帧一个结论，25Hz），
+``LipEvent.t0 == t1 == 该帧的会话采样时刻``。
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 try:  # Python >= 3.8（生产环境 3.10）
     from typing import Literal
@@ -100,7 +99,7 @@ class IdentityEvent:
 
 @dataclass
 class LipEvent:
-    """唇动状态（按 100ms 音频窗聚合）。"""
+    """唇动状态（逐帧，25Hz）。``t0 == t1`` = 该帧的会话采样时刻。"""
 
     t0: int
     t1: int
@@ -124,29 +123,3 @@ class FrameStats:
     extra: Dict[str, Any] = field(default_factory=dict)
 
 
-def aggregate_lip(observations: List[FaceObservation], t0: int, t1: int
-                  ) -> Optional[LipEvent]:
-    """把一个音频窗内的多帧观测聚合成一条唇动事件。
-
-    规则：窗口内**任一帧**报告说话即判为说话（避免漏掉 barge-in 边沿）；
-    ``lip_state`` 取出现次数最多的那个。
-    """
-    if not observations:
-        return None
-    speaking = any(o.speaking for o in observations)
-    states: Dict[str, int] = {}
-    for o in observations:
-        states[o.lip_state] = states.get(o.lip_state, 0) + 1
-    lip_state = max(states.items(), key=lambda kv: kv[1])[0] if states else "SILENT"
-    conf = sum(o.score for o in observations) / len(observations)
-    # ⚠️ 这里早先写的是 ``observations[-1].person_id`` —— 把身份当成了跟踪 id
-    #    （复制粘贴错误）。IC 不读这个字段，所以一直没暴露出来。
-    last_tid = observations[-1].track_id
-    try:
-        tid = int(last_tid) if last_tid is not None else 0
-    except (TypeError, ValueError):
-        tid = 0
-    return LipEvent(
-        t0=t0, t1=t1, track_id=tid,
-        speaking=speaking, lip_state=lip_state, confidence=conf,
-    )

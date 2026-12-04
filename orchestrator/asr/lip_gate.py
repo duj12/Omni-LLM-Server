@@ -30,6 +30,11 @@ speaking=False。于是把「没在说」的音频在送 ASR 之前换成零。
 门状态：``speaking=True`` 观测会刷新开门时间；最后一次 ``True`` 之后
 ``hold_ms`` 内保持开门（跨词停顿不切碎）。闭门是纯时间驱动的，不需要
 额外的「连续静音」计数。
+
+⚠️ ``hold_ms=0`` 走另一条语义：**以最新一条观测的 ``speaking`` 为准**
+（状态锁存，而不是零长度时间窗）。``now - last_speak <= 0`` 在墙钟上
+几乎永不成立 —— 25Hz 观测与音频块之间总有几十毫秒间隔，用时间窗实现
+「说完立刻闭门」会把门永久关死（2026-12-04 回放实测：开 0 次、99% 置零）。
 """
 from __future__ import annotations
 
@@ -76,6 +81,9 @@ class LipAsrGate:
         self._seen_obs = False
         self._last_obs_ts: float | None = None
         self._last_speak_ts: float | None = None
+        #: 最新一条观测的 `valid && speaking`。`hold_ms=0` 时门直接跟它走
+        #: （说完立刻闭门），不用时间窗 —— 见模块 docstring。
+        self._last_speaking = False
 
         # 待发缓冲：闭门时只把超过 preroll 的部分以静音发出去，
         # 剩下的真实音频留着等开门补发。
@@ -111,6 +119,7 @@ class LipAsrGate:
         now = self._clock()
         self._seen_obs = True
         self._last_obs_ts = now
+        self._last_speaking = bool(valid and speaking)
         if valid and speaking:
             self._last_speak_ts = now
 
@@ -129,6 +138,9 @@ class LipAsrGate:
             return True                       # 一条观测都没有：放行
         if now - self._last_obs_ts > self._stale_s:
             return True                       # 观测停摆：放行
+        if self._hold_s <= 0:
+            # 不做尾部保留：最新一条观测说不在说 ⇒ 立即闭门。
+            return self._last_speaking
         return (self._last_speak_ts is not None
                 and now - self._last_speak_ts <= self._hold_s)
 

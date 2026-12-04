@@ -11,7 +11,8 @@
    但 **观测在流动、只是 valid=False（画面里没人）⇒ 闭门** —— 背景人声
    正是这种场景（回放实测：背景说话时相机里一直没人脸）。
 4. **持有窗**：最后一次 ``speaking=True`` 之后 ``hold_ms`` 内不闭门
-   （跨词停顿不把一句话切碎）。
+   （跨词停顿不把一句话切碎）。``hold_ms=0`` 是特例：**以最新观测的
+   ``speaking`` 为准**（状态锁存），说完立刻闭门。
 
     python -m orchestrator.tests.test_lip_gate
 """
@@ -145,6 +146,31 @@ def main() -> None:
     seg = np.full(CHUNK, 0.2, dtype=np.float32)
     out = g.process(seg)
     check(len(out) == 1 and np.array_equal(out[0], seg), "原样返回")
+
+    # ---------------------------------------------------------------- #
+    print("9) hold_ms=0：以最新观测的 speaking 为准（说完立刻闭门）")
+    clk = FakeClock()
+    g = LipAsrGate(mode="apply", hold_ms=0, preroll_ms=1000, clock=clk)
+    g.observe(True, True)
+    clk.t += 0.04                          # 25Hz 的帧间隔
+    check(g._is_open(clk.t),
+          "最新观测在说 ⇒ 下一块音频仍开门（不是零长度时间窗）")
+    clk.t += 0.2                           # 观测间隔 200ms（无新观测）
+    check(g._is_open(clk.t), "没有新观测时沿用上一次的 speaking 状态")
+    g.observe(True, False)
+    clk.t += 0.04
+    check(not g._is_open(clk.t), "最新观测不在说 ⇒ 立刻闭门")
+
+    # 短于 preroll 的闭门只延迟、不置零（缓冲还在）
+    outs = run_chunks(g, 5, clk)           # 0.5s，小于 preroll=1s
+    check(sum(o.size for o in outs) == 0 and g._pending_n == 5 * CHUNK,
+          "闭门 < preroll：音频留在缓冲里，不置零")
+    g.observe(True, True)
+    outs2 = g.process(np.full(CHUNK, 0.3, dtype=np.float32))
+    total2 = sum(o.size for o in outs2)
+    check(total2 == 6 * CHUNK, f"开门后整段补发（{total2 / 16:.0f}ms）")
+    check(all(np.all(o == np.float32(0.3)) or np.all(o == np.float32(0.1))
+              for o in outs2), "补发的都是真实音频")
 
     print()
     if _failures:

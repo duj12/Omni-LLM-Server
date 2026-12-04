@@ -2875,7 +2875,10 @@ class OrchestratorSession:
                 }
                 # 唇动切分：多模态判定主说话人已停下 → 让 ASR 段收尾。
                 # 在人脸信号循环里跑（25Hz，带 ev.t 采样轴时刻），不另起任务。
-                if self._lip_cut_gate.step(ev.t, ev.valid, ev.speaking):
+                # off 时连状态机都不推进（见 `_fire_lip_cut` 的防御性检查）。
+                if (self._lip_cut_mode != "off"
+                        and self._lip_cut_gate.step(
+                            ev.t, ev.valid, ev.speaking)):
                     await self._fire_lip_cut(ev)
                 # 唇动门控（ASR 上行）：记录最新「主说话人是否在说」。
                 if self._lip_gate is not None:
@@ -2976,6 +2979,11 @@ class OrchestratorSession:
         重新识别；``AsrClient`` 负责吞掉这次收尾的 is_final（不当作流结束），
         并把服务端归零的时间轴加回切点偏移。
         """
+        if self._lip_cut_mode == "off":
+            # ⚠️ off 必须在这里挡住：`LipCutGate.step()` 不知道模式，
+            #    早先只对 shadow 提前 return，off 会一路走到 cut_segment()
+            #    —— 横幅写着 off、实际仍在切（2026-12-04 实测踩过）。
+            return
         self._lip_cut_gate.fired()
         self.stats["lip_cut_fired"] += 1
         if self._lip_cut_mode == "shadow":

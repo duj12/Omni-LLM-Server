@@ -39,7 +39,10 @@ _REPORT_CLOCKS = {
     "session": frozenset({
         "greet_elapsed_ms", "absent_ms", "barge_hold_ms", "barge_paused_at_ms",
     }),
-    "person": frozenset({"dwell_ms"}),
+    "person": frozenset({"dwell_ms", "lip_t_ms"}),
+    # 时间戳只做离线对齐，不参与「状态变没变」的判定 —— 否则 25Hz 的
+    # lip_t_ms 会让 `_report_state_key` 每拍都不同，IC 消息退化成刷屏。
+    "speech": frozenset({"asr_t0_ms", "asr_t1_ms"}),
     "turn": frozenset({"pending_waited_ms"}),
 }
 
@@ -683,6 +686,13 @@ class InteractionDownstream:
         elif isinstance(ev, AsrFinal):
             st = ev.state or {}
             text = (ev.text or "").strip()
+            # VAD 段在**会话采样轴**上的起止（ms）。空文本收尾帧的
+            # t0/t1 可能是 0/0，此时不写，保留上一句的真实段。
+            seg_kwargs: Dict[str, Any] = {}
+            if ev.t1 > ev.t0 and self.ic.supports(
+                    "apply_asr", "asr_t0_ms"):
+                seg_kwargs["asr_t0_ms"] = int(ev.t0) * 1000 // 16000
+                seg_kwargs["asr_t1_ms"] = int(ev.t1) * 1000 // 16000
             # ⚠️⚠️ **空文本的 final 绝不能覆盖已有转写。**
             #
             # ASR 在一段话结束后会再补一条**收尾帧**（`2pass-offline`、
@@ -696,12 +706,14 @@ class InteractionDownstream:
             # `apply_asr` 的文本是对的 —— 只看服务端永远查不出来（实测踩过）。
             #
             # 所以空文本时**只更新档位，不动 transcript**。
-            logger.debug("[%s] → IC: apply_asr text=%r asr=%s turn=%s%s",
+            logger.debug("[%s] → IC: apply_asr text=%r seg=[%.2f,%.2f]s "
+                         "asr=%s turn=%s%s",
                          self.session_id, text[:30],
+                         ev.t0 / 16000, ev.t1 / 16000,
                          _conf(st.get("asr_confidence")),
                          _conf(st.get("turn_complete_confidence")),
                          "" if text else "（空文本，保留上次转写）")
-            kwargs: Dict[str, Any] = {}
+            kwargs: Dict[str, Any] = dict(seg_kwargs)
             if text:
                 # 有文本 = 真正的识别结果：转写与档位一起写
                 kwargs["transcript"] = text
@@ -775,13 +787,18 @@ class InteractionDownstream:
             )
 
         elif isinstance(ev, FaceLipState):
-            # 唇动事件是 10Hz 的聚合，也该反映到 IC（SOP 07 的判据之一）
+            # 唇动事件逐帧（25Hz），也该反映到 IC（SOP 07 的判据之一）。
+            # 时间戳与这次写入的置信度严格配对：t0 == t1 == 该帧采样时刻。
+            lip_kwargs: Dict[str, Any] = {}
+            if self.ic.supports("apply_lip", "lip_t_ms"):
+                lip_kwargs["lip_t_ms"] = int(ev.t0) * 1000 // 16000
             self.ic.apply(
                 "apply_lip",
                 lip_speaking_confidence=(
                     HIGH if ev.speaking and ev.lip_state == "SPEAKING"
                     else MEDIUM if ev.speaking
                     else LOW),
+                **lip_kwargs,
             )
 
         elif isinstance(ev, FaceWake):
@@ -1148,7 +1165,11 @@ class InteractionDownstream:
         except Exception as exc:  # noqa: BLE001
             logger.debug("[%s] 读取 IC 状态失败：%s", self.session_id, exc)
             return None
-        return blocks if isinstance(blocks, dict) else None
+        if not isinstance(blocks, dict):
+            return None
+        # 时间戳由 IC 状态字段（Person.lip_t_ms / Speech.asr_t0_ms/asr_t1_ms）
+        # 自动带出，这里不再手工注入。
+        return blocks
 
     def _should_report(self, atype: str, sop: Optional[str],
                        blocks: Optional[dict] = None) -> bool:

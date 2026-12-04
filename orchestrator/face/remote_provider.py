@@ -561,8 +561,8 @@ class RemoteFaceProvider:
 
         所以这里用 ``time.monotonic()``，并额外做一次递增保护（同一微秒内
         到两帧、或系统时钟调整时兜底）。注意与 ``FaceObservation.t`` 无关 ——
-        那个字段**必须**保持音频采样轴：``FaceWorker._push_lip`` 用
-        ``t // LIP_WINDOW_SAMPLES`` 聚合 100ms 窗，换成微秒会把唇动聚合打碎。
+        那个字段**必须**保持音频采样轴：唇动/ASR/IC 的时间戳对齐全靠它与
+        ``AsrClient.ms_to_sample()`` 同轴，换成微秒会整体错位。
         """
         ts = int(time.monotonic() * 1e6)
         if ts <= self._last_ts_us:
