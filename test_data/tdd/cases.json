@@ -1181,7 +1181,8 @@
       "modes": [
         "face_voice"
       ],
-      "status": "runnable",
+      "status": "blocked",
+      "blocked_reason": "ASR 对噪声句仍给 HIGH 置信，无法触发 SOP01；等 ASR 侧修复（2026-12-04 暂缓）",
       "expect": "噪声只盖关键词时 IC 请再说（sop01），不猜答",
       "observations": [
         {

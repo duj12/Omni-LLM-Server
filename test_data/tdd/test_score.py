@@ -54,7 +54,7 @@ def test_runnable_set_keeps_a7_split_and_blocked_out():
     by_suite = {}
     for clip in runnable:
         by_suite[clip["suite"]] = by_suite.get(clip["suite"], 0) + 1
-    assert by_suite == {"v2": 22, "v1_new": 18, "supplement": 4, "agv": 41}
+    assert by_suite == {"v2": 22, "v1_new": 18, "supplement": 4, "agv": 40}
     assert "supp-0494" in ids
     # 2026-12-02 最新大屏 SOP 退役：D23 / D24 / A39 不再建 case。
     for cid in ("v1-A39", "v1-D23", "v1-D24"):
@@ -63,7 +63,10 @@ def test_runnable_set_keeps_a7_split_and_blocked_out():
     # 2026-12-01 暂缓 4 条：ASR turn_complete 未达 HIGH，等 ASR 侧修复。
     for cid in ("agv-11-5", "agv-ADD01-1", "agv-ADD01-4", "agv-16-1"):
         assert cid not in ids
-    assert len([cid for cid in ids if cid.startswith("agv-")]) == 41
+    assert len([cid for cid in ids if cid.startswith("agv-")]) == 40
+    # SOP01 在 AGV 仍由 01-1 覆盖；01-2 因 ASR 过置信暂缓（2026-12-04）。
+    assert "agv-01-1" in ids
+    assert "agv-01-2" not in ids
     # SOP04 本期先 block。
     assert "agv-04-1" not in ids
     assert "agv-D17-1" in ids

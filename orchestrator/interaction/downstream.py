@@ -706,6 +706,11 @@ class InteractionDownstream:
                 # 有文本 = 真正的识别结果：转写与档位一起写
                 kwargs["transcript"] = text
                 kwargs["asr_confidence"] = _conf(st.get("asr_confidence"))
+                # `完`必须**跟着这条 final 一起写**：它只在这一刻是 HIGH，
+                # 下一拍的状态快照会被紧随的 online 帧覆盖成 LOW，IC 就永远
+                # 等不到回答（A07-4 间歇失败：问题句 ANSWER 丢失）。
+                kwargs["turn_complete_confidence"] = _conf(
+                    st.get("turn_complete_confidence"))
                 # 只透传原始 VAD index；话轮身份由 IC 推导。
                 kwargs.update(_ic_asr_index_kwargs(self.ic, ev.asr_index))
             else:

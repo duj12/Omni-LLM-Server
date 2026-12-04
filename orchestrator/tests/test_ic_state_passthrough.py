@@ -159,6 +159,8 @@ def test_asr_final_index_forwarded() -> None:
     ))
     kw = d.ic.last("apply_asr")
     check(kw.get("transcript") == "你好", "AsrFinal 的转写照写")
+    check(kw.get("turn_complete_confidence") == "HIGH",
+          "AsrFinal 的 `完` 跟随文本一起写（否则下一拍快照会把它覆盖成 LOW）")
     check(kw.get("asr_index") == 9,
           f"AsrFinal 的 asr_index 透传（期望 9，实际 {kw.get('asr_index')!r}）")
 

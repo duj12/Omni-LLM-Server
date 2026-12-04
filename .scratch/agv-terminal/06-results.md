@@ -980,3 +980,38 @@ ANSWER 类观测优先用事件 `text`、回退转写。
 - `agv-A07-4` 本次 `no YIELD and no ANSWER`，与归档 `20261203e`
   同一条同报错；问题是问题句 final 的 `完HIGH` 在 IC 取拍前被紧随的
   空 `完LOW` 帧覆盖，属宿主/ASR 状态竞态，非本轮改动引入。
+
+### 2026-12-04 SOP01 用例收敛
+
+AGV 的 SOP01 runnable 有两条：`agv-01-1`、`agv-01-2`。`01-2` 的噪声句
+ASR 仍给 HIGH 置信（`12月世9号` / `上海小学机票`），IC 按规则直接作答，
+无法触发 sop01；等 ASR 置信度校准/噪声元数据。`01-2` 已标 `blocked`
+（原因写进 `blocked_reason`），SOP01 由 `01-1` 继续覆盖；AGV runnable
+从 41 变 40，`test_score.py` 的计数与断言同步。
+
+### 2026-12-04 剩余用例归因 + A07-4 修复 + 03-3 探针
+
+剩余 27 条：**24 PASS / 3 FAIL**，失败均为感知/时序问题：
+
+- `agv-03-5`（唇动门控丢问题句）：ASR 段 `[6.13,8.03]s`、peak=-37.3、
+  噪底=-54.6（真实人声），0.6s 宽限内人脸 5.3–9.3s 全 `SILENT` → final
+  被丢弃，IC 没有收到问题。通过轮同段 `peak=-37.3`，人脸在 `t=6.60s`
+  报说话 → `lip_mid` 确认 → ANSWER。**人脸 speaking 漏判**。
+- `agv-ADD01-3`（ASR 拆句 + 交叠误标）：主体问题被拆成
+  `你可以给我介绍一下。` + `以吗？` 两条 final，且都标 `交叠=Y
+  (0.71/0.72)`；IC 按 overlap=听感存疑走 SOP01，于是没有主体 ANSWER。
+  通过轮是单条 final、`交叠=N(0.09)` → 正常 ANSWER。
+- `agv-03-3`（backchannel 误 YIELD）：播报刚停、用户说「原来如此」，
+  IC 走「先交接」分支 YIELD；当时 StartLux 从未被问过这句
+  （`maybe_schedule` 只在播报中或有旧票时问 barge_class）。已加
+  `handoff_window(state)`：播报停 + 上一句已答 + 新正文时也问
+  barge_class；判 backchannel 后 `stamped_backchannel` 挡住 YIELD。
+  单测 433 passed（新增 probe 触发 + tick 不 YIELD）；03-3 连跑
+  **10/10 PASS**，但这 10 次 TTS 都还没播完，未真正走到「播报结束后
+  接话」路径（该路径由单测覆盖；StartLux 回包慢时仍可能来不及）。
+
+A07-4 的宿主修复（有文本 `AsrFinal` 也写 `turn_complete`）验证：
+修复后连跑 **5/5 PASS**，动作是 10.1s ANSWER 问题句、19.1s YIELD。
+
+viz：`/tmp/viz-20261204/agv-03-5_fail_focus.mp4`、
+`/tmp/viz-20261204/agv-ADD01-3_fail_focus.mp4`。
