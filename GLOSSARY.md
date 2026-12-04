@@ -13,12 +13,12 @@ The shared pass checklist for clips that share the same「预期结果」wording
 _Avoid_: 按问题描述分套验收
 
 **非主体语音**:
-Speech that should not trigger ANSWER or a hard barge for the current interactive face. Covers off-screen voices, bystander talk, and other noise called out in demos. Only detectable where the mode has a face; 纯语音 cannot guarantee it.
-_Avoid_: 画面外人声, 旁人打断, 杂音 (as separate policy kinds)
+Speech that ASR does not deliver to IC: off-screen voices, bystander talk, and other noise. Subject attribution is owned by the ASR stage (it combines lip state and timing); IC has no off-screen concept of its own and never inspects lip/face to filter speech.
+_Avoid_: 画外音 (as an IC policy kind), IC 用唇动过滤
 
 **主体语音**:
-Speech attributed to the current interactive face. The evidence is open mouth now, or a mouth-backed **话轮身份** (a turn identity IC derives from the raw ASR index); transcript text-prefix matching is only the fallback when no turn identity is available. In 纯语音 there is no face, so speech counts as the subject by default and `expects_reply` decides whether to answer.
-_Avoid_: 在场的人说的都算, 有 ASR 就有主体
+Any ASR-delivered 话轮. IC treats delivered speech as the main user's speech and decides reply/no-reply from `expects_reply` / `is_closing` / `addressed`, and playback interruption from `barge_class`. Lip, face and instantaneous VAD are raw display facts, not attribution evidence.
+_Avoid_: 唇动背书, 口型主体, 文本前缀归属
 
 **Clip**:
 One SOP video entry in the TDD dataset: an id, suite, optional video path, expect wording, and observations.
@@ -33,7 +33,7 @@ The deployment's declared perception configuration, fixed for the whole session.
 _Avoid_: 版本, 模式 (bare), v2 / v1_new (when meaning deployment), 降级模式
 
 **Observation**:
-A single machine-checkable pass condition for a Clip (events and/or pause/resume log evidence).
+A single machine-checkable pass condition for a Clip (IC events; legacy clips may still cite pause/resume log lines from older recordings).
 _Avoid_: check, assert, expect (when meaning the predicate itself)
 
 **ANSWER 转写对齐**:
