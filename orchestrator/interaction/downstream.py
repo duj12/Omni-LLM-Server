@@ -36,9 +36,7 @@ _VALID_CONF = {HIGH, MEDIUM, LOW, NONE}
 
 #: 每拍都在涨的计时。拿它们当“状态变了”会把节流打回每 tick 一条。
 _REPORT_CLOCKS = {
-    "session": frozenset({
-        "greet_elapsed_ms", "absent_ms", "barge_hold_ms", "barge_paused_at_ms",
-    }),
+    "session": frozenset({"greet_elapsed_ms", "absent_ms"}),
     "person": frozenset({"dwell_ms", "lip_t_ms"}),
     # 时间戳只做离线对齐，不参与「状态变没变」的判定 —— 否则 25Hz 的
     # lip_t_ms 会让 `_report_state_key` 每拍都不同，IC 消息退化成刷屏。
