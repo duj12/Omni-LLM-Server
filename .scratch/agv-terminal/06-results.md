@@ -1015,3 +1015,20 @@ A07-4 的宿主修复（有文本 `AsrFinal` 也写 `turn_complete`）验证：
 
 viz：`/tmp/viz-20261204/agv-03-5_fail_focus.mp4`、
 `/tmp/viz-20261204/agv-ADD01-3_fail_focus.mp4`。
+
+### 2026-12-04 全量 AGV（最新 IC 9ce0535 + 宿主 9ff23c6）
+
+重启 8116 编排（新进程加载最新子模块）后全量：**40 runnable，39 PASS / 1 FAIL**，
+blocked 6（均为用例自身暂缓）。退出状态由 `tee` 吞掉，以 `summary.jsonl` 为准。
+
+唯一失败 `agv-ADD01-3` 仍是既知的 ASR 拆句 + 交叠误标，非 IC 逻辑：
+
+- `[7600ms] 你可以给我介绍一下。` `交叠Y(0.53)`
+- `[9100ms] 看你吗？` `交叠Y(0.60)`
+
+主体问题被拆成两条 final 且都带交叠，IC 没有拿到完整主体句，`介绍.*你`
+无 ANSWER。通过轮为单条 final、`交叠N`。
+
+本轮 `agv-A07-2`、`agv-A07-4`、`agv-03-3`、`agv-03-5` 均 PASS（A07-4 宿主
+`turn_complete` 转发修复、03-3 handoff 探针修复在最新代码上稳定）。
+产物：`/tmp/agv_full_20261204/`。
