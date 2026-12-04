@@ -30,3 +30,4 @@
 ## 修订
 
 - **[ADR 0004](0004-terminal-variants-and-activity.md) 修订「感知模式会话内不变」**：新增的「导航」活动可在会话内把生效规则集显式降级为 `voice_only`。这是外部声明的活动，不是从缺失数据推断，也不是感知模式本身改变。
+- **[ADR 0006](0006-subject-speech-owned-by-asr.md) 修订主体归属与 pause/追问兜底**：IC 不再用唇动判定主体，也不再发 pause/resume、不再追问「对着当前会话」；主体由 ASR 上游保证，播报中的打断只认 `barge_class`。本 ADR 中「压低音量、暂停，再问判断服务」的兜底已被取代。
