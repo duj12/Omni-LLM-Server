@@ -23,6 +23,8 @@
 
 wav（8773）另验一条：**发帧不等回执**。服务端「很慢」时帧照发，在途
 数量有界（``max_inflight``），回执迟到后按发送顺序回填到各自的帧时刻。
+服务端卡住时帧在队列里等，**一帧不丢**；恢复后按 25fps 排空，每帧仍只
+带自己那 40ms 音频（不会因为积压把请求撑大）。
 
     python -m orchestrator.tests.test_face_pcm8_slice
 """
@@ -239,16 +241,27 @@ def main() -> None:
     check(len(joined) >= len(sent) * rpmod._WAV_SLICE_SAMPLES,
           "每帧都带了它自己那一片音频")
 
-    print("⑥ wav：帧积压有界（音频一直不来也不会无限涨）")
+    print("⑥ wav：积压期间一帧不丢；只有超过兜底上限才从**队尾**丢")
     prov = RemoteFaceProvider("http://127.0.0.1:9", session_id="wavback",
                               audio_mode="wav")
-    fake_pipe(prov)
-    for i in range(80):
-        prov.process(JPEG, i * 640)
+    fake_pipe(prov, hold=True)      # 服务端一时收不了：发送停住
+    for i in range(100):
+        prov.process(JPEG, i * 640)          # 无音频 ⇒ 帧只能在队列里等
+    check(prov.wav_frames_dropped == 0,
+          f"短暂积压不丢帧（{prov.wav_frames_dropped}）")
     check(len(prov._wav_frames) <= rpmod._WAV_MAX_FRAMES,
           f"帧队列 ≤ {rpmod._WAV_MAX_FRAMES}（实际 {len(prov._wav_frames)}）")
-    check(prov.wav_frames_dropped >= 80 - rpmod._WAV_MAX_FRAMES,
-          f"超出部分被计为丢帧（{prov.wav_frames_dropped}）")
+    front_t = prov._wav_frames[0][1]
+    # 继续灌到超过兜底上限：必须丢**最新**的帧，队首（最老）不动 ——
+    # 否则下一帧要带「被丢那段音频」，请求体膨胀会把服务端越拖越慢。
+    for i in range(100, rpmod._WAV_MAX_FRAMES + 100):
+        prov.process(JPEG, i * 640)
+    check(prov.wav_frames_dropped > 0,
+          f"超过上限的帧被丢弃（{prov.wav_frames_dropped}）")
+    check(prov._wav_frames[0][1] == front_t,
+          "队首保留（丢的是队尾，声画配对不破）")
+    check(len(prov._wav_frames) <= rpmod._WAV_MAX_FRAMES,
+          f"队列仍 ≤ {rpmod._WAV_MAX_FRAMES}（{len(prov._wav_frames)}）")
 
     print("⑦ wav：AEC 断流 → 补静音保持 25Hz（speaking 必然 false）")
     prov, sent, stream = drive_wav(40, 1_000, stop_audio_ms=600)
@@ -294,6 +307,43 @@ def main() -> None:
     prov.process(JPEG, 400 * 16)
     check(len(state["sent"]) > 3,
           f"在途腾空后继续发送（{len(state['sent'])} 帧）")
+
+    print("⑩ wav：服务端回执卡住 1s → 不丢帧、音频块不膨胀、恢复后按序补齐")
+    prov = RemoteFaceProvider("http://127.0.0.1:9", session_id="wavstall",
+                              audio_mode="wav")
+    state = fake_pipe(prov, hold=True)
+    fed = bytearray()
+    nxt = 0
+
+    def feed2(i):
+        nonlocal nxt
+        t_ms = i * 40
+        while nxt <= t_ms:
+            seg = np.full(BLOCK_SAMPLES, 0.01, dtype=np.float32)
+            prov.set_wav_mono(seg)
+            fed.extend(np.clip(seg * 32767.0, -32768, 32767).astype("<i2").tobytes())
+            nxt += 100
+        prov.process(JPEG, i * 640)
+
+    for i in range(25):                     # 卡 1s
+        feed2(i)
+    check(prov.wav_frames_dropped == 0, f"卡住期间不丢帧（{prov.wav_frames_dropped}）")
+    held = len(state["sent"])
+    check(held == prov._max_inflight,
+          f"在途打满即停（{held} 帧在途）")
+    # 放行：补上在途回执，再喂 1s
+    state["pending"] = [{"valid": True, "dwell_ms": 0}] * held
+    state["hold"] = False
+    for i in range(25, 50):
+        feed2(i)
+    prov.drain_observations()
+    check(prov.wav_frames_dropped == 0, "恢复全程不丢帧")
+    sizes, joined, bad = wav_windows(state["sent"])
+    check(bad == 0, f"音频仍首尾相接（错 {bad} 处）")
+    check(max(sizes) <= 2 * rpmod._WAV_SLICE_SAMPLES,
+          f"恢复后单帧音频不膨胀（最大 {max(sizes)} 采样）")
+    check(joined.tobytes() == fed[:len(joined) * 2],
+          "送出音频 == 输入前缀（不重不漏）")
 
     print()
     if _failures:

@@ -1287,7 +1287,9 @@ function initCamSqueeze() {
  *    native —— 一个宽高都不约束，由浏览器挑最接近原生的模式
  */
 function camVideoConstraints() {
-  const base = { facingMode: 'user' };
+  // 25fps 是**软提示**：人脸服务按 25Hz 收帧，28~30fps 的相机会让
+  // 上行和编码多花 ~20% 的 CPU，还会在服务端 40ms tick 上被折叠。
+  const base = { facingMode: 'user', frameRate: { ideal: 25 } };
   // 画面修正优先级最高：它指定的是**真实**画面比例，请求尺寸必须跟着它
   const fix = selectedCamFix();
   if (fix !== 'off') {
@@ -1530,6 +1532,9 @@ function setCamState(state, msg) {
 //    ReferenceError —— 后面的 `session.stop()` 根本没执行，停在页面上
 //    看就是"点了停止没反应"。
 let _videoTimer = null, _linkTimer = null, _healthTimer = null;
+//: 相机帧回调（`requestVideoFrameCallback`）的句柄。rVFC 路径下由新帧
+//: 到达驱动抓帧，Stop 时要显式 cancel，否则回调会一直挂着。
+let _videoRaf = null;
 //: 诊断开关：只发音频、停视频（见 #audioOnly）。视频抓帧在 startVideoCapture
 //: 的定时链里检查它，所以中途勾选也能立刻停，不必重启会话。
 let _audioOnly = false;
@@ -1917,9 +1922,17 @@ async function startCapture() {
   const VIDEO_BUFFER_LIMIT = 3e5;
   // 上次会话残留的定时器先清掉（重复 Start 否则会叠加抓帧）
   if (_videoTimer) { clearInterval(_videoTimer); _videoTimer = null; }
+  if (_videoRaf != null && video
+      && typeof video.cancelVideoFrameCallback === 'function') {
+    try { video.cancelVideoFrameCallback(_videoRaf); } catch (e) {}
+  }
+  _videoRaf = null;
   if (_linkTimer) { clearInterval(_linkTimer); _linkTimer = null; }
   if (_healthTimer) { clearInterval(_healthTimer); _healthTimer = null; }
   let _videoSkipped = 0, _videoFrames = 0;
+  //: 相机管线延迟（回调时刻 − 帧采集时刻）与相邻发送帧的采集间隔，EWMA。
+  //: 前者就是"画面比声音慢多少"的现场读数；后者用来验证帧节奏是否稳定。
+  let _camLatEwma = 0, _camGapEwma = 40;
 
   /** 抓帧用的 AudioContext 时刻 —— 在两次钟跳变之间用墙钟插值。
    *
@@ -1949,51 +1962,173 @@ async function startCapture() {
     }
     return _ctxClock.base + (wall - _ctxClock.wall) / 1000;
   }
+  /** 一帧的**采集时刻**（performance.now 时间基）。
+   *
+   *  为什么不用 `smoothCtxNow()`：那是"执行 grab 的时刻"。`<video>` 里
+   *  当前显示的那一帧，是相机驱动/浏览器合成管线在 Δ 毫秒之前产出的；
+   *  Δ 随主线程负载变化（实测 AGV 上可达 200ms）。用 grab 时刻打戳，会把
+   *  画面系统性标晚 Δ —— 录制、人脸、Omni 三处同时慢 Δ 毫秒。
+   *
+   *  `requestVideoFrameCallback` 的元数据里有这一帧自己的时间：
+   *    · `captureTime`（新规范）—— 采集时刻，performance.now 时间基；
+   *    · `mediaTime` —— 媒体时间轴上的采集时刻。Chromium 在 getUserMedia
+   *      下常与 performance.now 同基；个别实现是 epoch 基。两种都试。
+   *  都拿不到才退回回调时刻（至少比定时器抓"旧显示帧"强）。
+   */
+  function frameCapturePerf(now, md) {
+    const nowPerf = performance.now();
+    let cap = NaN;
+    if (md) {
+      const ct = Number(md.captureTime);
+      if (isFinite(ct) && ct > 0 && Math.abs(ct - nowPerf) < 60000) {
+        cap = ct;
+      } else {
+        const m = Number(md.mediaTime) * 1000;
+        if (isFinite(m) && m > 0) {
+          if (Math.abs(m - nowPerf) < 60000) cap = m;
+          else if (Math.abs((m - performance.timeOrigin) - nowPerf) < 60000) {
+            cap = m - performance.timeOrigin;
+          }
+        }
+      }
+    }
+    if (!isFinite(cap)) cap = now;
+    return { perf: cap, lat: Math.max(0, nowPerf - cap) };
+  }
+
+  /** performance.now 时间基 → AudioContext 时刻（服务端 ctx_to_sample 的入口）。
+   *
+   *  两个都是"真实时间"时钟，只差一个偏移；锚点每秒刷一次，避免长期漂移。
+   */
+  let _perfCtxAnchor = null;       // {perf, ctx}
+  function ctxAtFromPerf(perfMs) {
+    if (!audioCtx) return 0;
+    const nowPerf = performance.now();
+    const nowCtx = smoothCtxNow();
+    if (!_perfCtxAnchor || nowPerf - _perfCtxAnchor.perf > 1000
+        || nowPerf < _perfCtxAnchor.perf) {
+      _perfCtxAnchor = { perf: nowPerf, ctx: nowCtx };
+    }
+    return _perfCtxAnchor.ctx + (perfMs - _perfCtxAnchor.perf) / 1000;
+  }
+
   function startVideoCapture() {
-    if (_videoTimer) return;
-    // ⚠️ **自排程的链**，不是 setInterval：下一帧的起点按"上一帧真正
-    //    花掉的时间"补足到 40ms。用 setInterval 时，一旦某帧编码超过
-    //    40ms 就会整拍丢掉（25fps 直接掉成 12.5fps）；自排程只会把那一
-    //    帧延后，帧率是平滑的 ~24fps。
+    if (_videoTimer || _videoRaf) return;
+    /** 抓当前显示帧 → JPEG → 上行。**同一份字节**给人脸/Omni/录制。
+     *
+     *  `busy` 保证上一帧编码没完成时不再抓 —— 否则 toBlob 回调会排队，
+     *  主线程和上行一起堵，帧率反而抖。 */
+    let busy = false;
+    function sendCurrentFrame(ctxAt) {
+      if (busy) return false;
+      const shot = grab(VIDEO_BOX_W, VIDEO_BOX_H);
+      if (!shot) return false;
+      busy = true;
+      encodeJpeg(cv, VIDEO_Q, (b64, dataUrl) => {
+        busy = false;
+        if (!running || !session || !b64) return;
+        _videoFrames++;
+        _vFramesTotal++;
+        // ⚠️ **只发这一路**。Omni 的 1s 帧与它是同一份字节，服务端
+        //    到点自己转发（`session._maybe_feed_omni`）—— 前端不再
+        //    多发一条，省掉每秒那一帧的重复上行。
+        session.sendFrame({ frameBase64: b64, ctxTime: ctxAt });
+        // 非 0° 时预览**原样显示这一张**（与框所在的图逐像素一致）。
+        // ⚠️ 预览限速 5fps：给 <img> 换 src 会触发 JPEG 解码 + 纹理
+        //    上传，都占主线程；算法要的是"送出去的那张"，预览够看即可。
+        if (_lockedFrame && ((_lockedFrame.rot % 360) !== 0
+                             || _lockedFrame.fix !== 'off'
+                             || (_lockedFrame.squeeze || 1) > 1.001)) {
+          const nowMs = Date.now();
+          if (nowMs - (startVideoCapture._previewAt || 0) >= 200) {
+            startVideoCapture._previewAt = nowMs;
+            const img = $('camview');
+            if (img) img.src = dataUrl;
+          }
+        }
+      });
+      return true;
+    }
+    function backlogged() {
+      // ⚠️ **音频优先**：socket 积压说明上行跟不上，这时只跳视频帧。
+      //    不跳的话 buffer 会越堆越多，音频块排在几百 KB 后面 ——
+      //    服务端看到的仍是"音频时快时慢"，锚点拟合照样崩。
+      if (session && session.ws
+          && session.ws.bufferedAmount > VIDEO_BUFFER_LIMIT) {
+        _videoSkipped++;
+        _vSkippedTotal++;
+        return true;
+      }
+      return false;
+    }
+
+    // ---- 首选：相机帧回调驱动（时间戳=帧采集时刻，节奏由相机决定） ----
+    if (typeof video.requestVideoFrameCallback === 'function') {
+      // 精确的 25fps 节流：按**采集时刻**推进 nextDue，而不是"离上一帧
+      // 多久" —— 后者在 30fps 相机上会退化成 15fps。相机本来就 25fps 时
+      // 这等于逐帧转发，间隔稳定。
+      let nextDue = 0, prevCap = 0;
+      const step = (now, md) => {
+        _videoRaf = null;
+        if (!running || !session) return;
+        if (!_audioOnly && !backlogged()) {
+          const cap = frameCapturePerf(now, md);
+          if (cap.perf >= nextDue && sendCurrentFrame(ctxAtFromPerf(cap.perf))) {
+            nextDue += _videoTickMs;
+            // 落后超过一帧（设备卡过）就重锚，避免事后补发一串
+            if (cap.perf - nextDue > _videoTickMs) {
+              nextDue = cap.perf + _videoTickMs;
+            }
+            if (cap.lat < 1000) {
+              _camLatEwma = _camLatEwma
+                ? _camLatEwma * 0.9 + cap.lat * 0.1 : cap.lat;
+            }
+            const gap = prevCap ? cap.perf - prevCap : 0;
+            if (gap > 0 && gap < 1000) {
+              _camGapEwma = _camGapEwma * 0.9 + gap * 0.1;
+            }
+            prevCap = cap.perf;
+          }
+        }
+        if (running && session) {
+          _videoRaf = video.requestVideoFrameCallback(step);
+        }
+      };
+      _videoRaf = video.requestVideoFrameCallback(step);
+      log('k', `视频抓帧由相机帧回调驱动：目标 ${VIDEO_TICK_MS}ms/帧，`
+             + `时间戳=帧采集时刻（captureTime/mediaTime），`
+             + `JPEG 编码在后台线程 —— 人脸/Omni/录制**同一份字节**`);
+      return;
+    }
+
+    // ---- 回退：老 WebView 没有 rVFC，保留原来的自排程定时器 ----
     function videoTick() {
       _videoTimer = null;
       if (!running || !session) return;
-      // 诊断模式：停视频，单独观察音频实时率（#audioOnly）
       if (_audioOnly) {
         _videoTimer = setTimeout(videoTick, 200);
         return;
       }
-      // ⚠️ **音频优先**：socket 积压说明上行跟不上，这时只跳视频帧。
-      //    不跳的话 buffer 会越堆越多，音频块排在几百 KB 后面 ——
-      //    服务端看到的仍是"音频时快时慢"，锚点拟合照样崩。
-      if (session.ws && session.ws.bufferedAmount > VIDEO_BUFFER_LIMIT) {
-        _videoSkipped++;
-        _vSkippedTotal++;
+      if (backlogged()) {
         _videoTimer = setTimeout(videoTick, _videoTickMs);
         return;
       }
       const t0 = Date.now();
-      // ⚠️ ctx_time 必须在**抓帧这一刻**取：编码回调可能晚 10~30ms，
-      //    用回调时刻会让每帧的落位都系统性偏晚。
-      // ⚠️ 用 smoothCtxNow() 而不是 audioCtx.currentTime：后者在这类
-      //    Android 设备上按 ~80ms 步进，25fps 的帧会两两撞在一起。
+      // ⚠️ 没有 rVFC 时只能取 grab 时刻；smoothCtxNow() 用于把 AudioContext
+      //    的 ~80ms 步进插值成毫秒级，避免多帧撞在同一时刻。
       const ctxAt = smoothCtxNow();
       const shot = grab(VIDEO_BOX_W, VIDEO_BOX_H);
       if (!shot) {
         _videoTimer = setTimeout(videoTick, _videoTickMs);
         return;
       }
+      busy = true;
       encodeJpeg(cv, VIDEO_Q, (b64, dataUrl) => {
+        busy = false;
         if (running && session && b64) {
           _videoFrames++;
           _vFramesTotal++;
-          // ⚠️ **只发这一路**。Omni 的 1s 帧与它是同一份字节，服务端
-          //    到点自己转发（`session._maybe_feed_omni`）—— 前端不再
-          //    多发一条，省掉每秒那一帧的重复上行。
           session.sendFrame({ frameBase64: b64, ctxTime: ctxAt });
-          // 非 0° 时预览**原样显示这一张**（与框所在的图逐像素一致）。
-          // ⚠️ 预览限速 5fps：给 <img> 换 src 会触发 JPEG 解码 + 纹理
-          //    上传，都占主线程；算法要的是"送出去的那张"，预览够看即可。
           if (_lockedFrame && ((_lockedFrame.rot % 360) !== 0
                                || _lockedFrame.fix !== 'off'
                                || (_lockedFrame.squeeze || 1) > 1.001)) {
@@ -2006,13 +2141,13 @@ async function startCapture() {
           }
         }
         if (!running || !session) return;
-        // 自排程：把"上一帧总耗时"从 40ms 里扣掉，帧率钉在 25fps
         _videoTimer = setTimeout(
           videoTick, Math.max(0, _videoTickMs - (Date.now() - t0)));
       });
     }
     _videoTimer = setTimeout(videoTick, 0);
-    log('k', `视频抓帧已启动：目标 ${VIDEO_TICK_MS}ms/帧（25fps，人脸服务要 24fps）`
+    log('k', `视频抓帧已启动（无 rVFC，定时器回退）：`
+           + `目标 ${VIDEO_TICK_MS}ms/帧（25fps，人脸服务要 24fps）`
            + ` 上限 ${VIDEO_BOX_W}×${VIDEO_BOX_H} q${VIDEO_Q}，`
            + `JPEG 编码在浏览器后台线程 —— 人脸/Omni/录制**同一份字节**`);
   }
@@ -2027,6 +2162,8 @@ async function startCapture() {
     const bu = (session && session.ws) ? session.ws.bufferedAmount : 0;
     log('k', `链路 10s：视频 ${(_videoFrames / 10).toFixed(1)}fps`
            + `（积压跳过 ${_videoSkipped} 帧，${_videoTickMs}ms/帧）`
+           + ` 相机延迟 ${_camLatEwma.toFixed(0)}ms`
+           + ` 帧间隔 ${_camGapEwma.toFixed(0)}ms`
            + ` 音频实时率 ${(_alsaRtf * 100).toFixed(0)}%`
            + ` 上行积压 ${(bu / 1024).toFixed(0)}KB`);
     _videoFrames = 0; _videoSkipped = 0;
@@ -2104,6 +2241,8 @@ async function startCapture() {
       frames_skipped: _vSkippedTotal,
       ws_buffered: session.ws.bufferedAmount || 0,
       video_tick_ms: _videoTickMs,
+      cam_latency_ms: Math.round(_camLatEwma || 0),
+      cam_gap_ms: Math.round(_camGapEwma || 0),
       audio_only: _audioOnly,
     });
   }
@@ -3228,6 +3367,13 @@ $('aecMode').onchange = () => {
 $('btnStop').onclick = async () => {
   running = false;
   if (_videoTimer) { clearInterval(_videoTimer); _videoTimer = null; }
+  if (_videoRaf != null) {
+    const _v = $('cam');
+    if (_v && typeof _v.cancelVideoFrameCallback === 'function') {
+      try { _v.cancelVideoFrameCallback(_videoRaf); } catch (e) {}
+    }
+    _videoRaf = null;
+  }
   if (_linkTimer) { clearInterval(_linkTimer); _linkTimer = null; }
   if (_healthTimer) { clearInterval(_healthTimer); _healthTimer = null; }
   stopAlsaSource();
