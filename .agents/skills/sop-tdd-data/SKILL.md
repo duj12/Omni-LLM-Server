@@ -9,25 +9,25 @@ description: >-
 
 # SOP → TDD 测试数据
 
-把 `test_data/交互策略SOP视频测试用例.md` 的 Demo 预期，同步成可机器判定的 TDD 数据集。本 skill **只生产/维护测试数据与 brief**，不负责改 IC 实现（实现 agent 读 `BRIEF.md`）。
+把终端侧 SOP 表的 Demo 预期，同步成可机器判定的 TDD 数据集。本 skill **只生产/维护测试数据与 brief**，不负责改 IC 实现（实现 agent 读 `BRIEF.md`）。
 
 ## Artifacts（权威顺序）
 
 | 角色 | 路径 |
 | --- | --- |
-| 产品语义源 | `test_data/交互策略SOP视频测试用例.md` |
+| 产品语义源 | `test_data/big_screen/交互策略SOP-测试用例-固定大屏.md`、`test_data/agv/交互策略SOP-测试用例-移动小车.md` |
 | 机器清单 | `test_data/tdd/cases.json`（`version` ≥ 2） |
 | 实现交接 brief | `test_data/tdd/BRIEF.md` |
 | 术语 | 根目录 `GLOSSARY.md`（通过 / 行为契约 / Clip / Observation） |
-| 视频根 | `test_data/`（`video` 字段相对此目录） |
+| 视频根 | `test_data/<media_dir>/`（按 suite `media_dir`） |
 
 改清单时：**md 语义为准 → 更新 `cases.json` → 同步 `BRIEF.md` 禁区/blocked/特例**。不要让 brief 与 json 分叉。
 
 ## Scope
 
-只收录三块 suite：`v2`、`v1_new`、`supplement`。
+只收录两块 suite：`big_screen`、`agv`。
 
-不收录：旧 v1 Windows 表、日会记录、已从表中拿掉的纯语音验收表。
+**已丢弃**：旧大屏 `v2` / `v1_new` / `supplement`，以及旧 `test_data/交互策略SOP视频测试用例.md` 三块映射。
 
 Suite 绿线：该 suite 下全部 `status=runnable` 必须过；`blocked` 保留契约但不计分。
 
@@ -42,17 +42,18 @@ Suite 绿线：该 suite 下全部 `status=runnable` 必须过；`blocked` 保�
 - [ ] 4. 写 observations（对准目标转写/探针，禁止假绿）
 - [ ] 5. 对照 test_data/ 核对视频；设 runnable / blocked
 - [ ] 6. 含糊边界先问操作者，再落盘
-- [ ] 7. 更新 synced_at；BRIEF 写清特例（A7 条数、supp-75、未录制项）
+- [ ] 7. 更新 synced_at；BRIEF 写清特例（A7=8、greet 简化、VLM skip、未录制项）
 - [ ] 8. 汇报：runnable 数、blocked 表、相对上次的变更
 ```
 
 ### 1. Clip 映射规则
 
-- **一视频一条** Clip。同一 SOP 多视频 → 多 id，勿合并（例：A7 = `v1-A07` … `v1-A07-8` 共 8 条）。
-- `id` 稳定：后续 scorer/报告按 id 对齐；改视频文件名可改 `video`，尽量不改 id。
+- **一视频一条** Clip。同一 SOP 多视频 → 多 id，勿合并（例：大屏 A07 = `bs-A07-1`…`8`；AGV 同理 `agv-A07-*`）。
+- `id` 稳定：后续 scorer/报告按 id 对齐；改视频文件名可改 `video`，尽量不改 id。前缀：`bs-*`（大屏）、`agv-*`（小车）。
 - `expect` 压缩 md「预期效果 / Demo 预期」；问题描述只作诊断，不单独成闸。
 - `source` 指向 md 锚点，便于回溯。
 - md **备注里的诊断片**（如不存在的 `D21_bug.mkv`）：**不进清单**，不要伪造 blocked 契约。
+- 本期默认 `face_voice`，VLM SOP（固定大屏 06–10）不建 case；划线 SOP（05 / D23 / A39 / D24）不建 case。
 
 ### 2. IC gate vs Agent gate
 
@@ -112,11 +113,11 @@ Observation 必须钉住**目标话轮或探针**（`answer_target_regex` / `utt
 runnable 条数；每条 video 文件名是否都能在 test_data/ 找到；blocked 列表与原因
 ```
 
-### 5. Supplement / 共享行为契约
+### 5. 共享行为契约
 
 同一「预期结果」措辞的 Clip 共享**行为契约**（见 GLOSSARY），不按问题描述拆成两套闸。
 
-当前约定：`supp-75` 与 `supp-09` 同契约；`supp-75` 在主人声提取 ready 前保持 `blocked`；只对 runnable（如 `supp-09` + `supp-279`）计分。
+旧 supplement 契约（`supp-75`/`supp-09` 等）已随 suite 丢弃；新大屏用 `bs-*`（如 `bs-ADD01-1/2`）表达同类主题。
 
 ### 6. BRIEF 必须同步的内容
 

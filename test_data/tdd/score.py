@@ -13,7 +13,8 @@ import json
 import re
 from pathlib import Path
 
-INTRO_RE = re.compile(r"介绍.*(魔法|魔珐).*有言")
+# 有言 / 科技都算介绍魔珐类请求（ADD01：两问都答且不答画外音即过）
+INTRO_RE = re.compile(r"介绍.*(魔法|魔珐).*(有言|科技)")
 INTRO_STEM_RE = re.compile(r"介绍.*(魔法|魔珐)")
 WEATHER_RE = re.compile(r"天气")
 PHONE_RE = re.compile(r"喂|打电话|场馆|设备|你现在在哪里|你在哪里")

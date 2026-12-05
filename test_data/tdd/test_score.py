@@ -37,43 +37,42 @@ def test_runnable_set_keeps_a7_split_and_blocked_out():
     cases = load_cases(CASES)
     runnable = runnable_cases(cases)
     ids = [c["id"] for c in runnable]
-    assert ids.count("v1-A07") == 1
-    for n in range(2, 9):
-        assert f"v1-A07-{n}" in ids
-    assert "v1-A01" not in ids
-    assert "v1-A02" not in ids
-    assert "supp-75" not in ids
-    # SOP05 交互注意力管理本期不做：不参与回放/计分。
-    assert "v2-05-1" not in ids
-    assert "v2-05-2" not in ids
-    # SOP04 本期先从 AGV / 大屏测试里 block 掉（2026-12-03）。
-    assert [cid for cid in ids if cid.startswith("v2-04-")] == []
-    # SOP13/14/15 暂缓：等更完整的测试视频，blocked 不进计分。
-    for cid in ("v2-13-1", "v2-13-2", "v2-13-3", "v2-14", "v2-15"):
+    raw = json.loads(CASES.read_text(encoding="utf-8"))
+    suites = set(raw["suites"])
+    assert suites == {"big_screen", "agv"}
+    # 旧大屏 suite 已丢弃
+    for old in ("v2", "v1_new", "supplement"):
+        assert old not in suites
+    assert not any(cid.startswith(("v2-", "v1-", "supp-")) for cid in ids)
+    # 大屏 A07 八条一视频一 id
+    for n in range(1, 9):
+        assert f"bs-A07-{n}" in ids
+    # VLM / 划线 / D16 同片不进 runnable
+    for cid in (
+        "bs-06-1", "bs-07-1", "bs-08-1", "bs-09-1", "bs-10-1",
+        "bs-05-1", "bs-D16-1", "bs-D23-1", "bs-A39-1", "bs-D24-1",
+    ):
         assert cid not in ids
     by_suite = {}
     for clip in runnable:
         by_suite[clip["suite"]] = by_suite.get(clip["suite"], 0) + 1
-    assert by_suite == {"v2": 22, "v1_new": 18, "supplement": 4, "agv": 40}
-    assert "supp-0494" in ids
-    # 2026-12-02 最新大屏 SOP 退役：D23 / D24 / A39 不再建 case。
-    for cid in ("v1-A39", "v1-D23", "v1-D24"):
+    assert by_suite == {"big_screen": 31, "agv": 42}
+    assert "bs-D22-1" in ids and "bs-D15-1" in ids and "bs-D17-1" in ids and "bs-D18-1" in ids
+    assert "bs-D21-1" in ids
+    # 坏视频暂缓：A06-1 / D25-1
+    assert "bs-A06-1" not in ids and "bs-D25-1" not in ids
+    # AGV：若干 ASR/感知暂缓不进计分
+    for cid in ("agv-11-5", "agv-ADD01-1", "agv-ADD01-4", "agv-16-1", "agv-01-2", "agv-04-1"):
         assert cid not in ids
-    # AGV 停驻期 42 条参与回放；ADD1 / ADD2 不建 case。
-    # 2026-12-01 暂缓 4 条：ASR turn_complete 未达 HIGH，等 ASR 侧修复。
-    for cid in ("agv-11-5", "agv-ADD01-1", "agv-ADD01-4", "agv-16-1"):
-        assert cid not in ids
-    assert len([cid for cid in ids if cid.startswith("agv-")]) == 40
-    # SOP01 在 AGV 仍由 01-1 覆盖；01-2 因 ASR 过置信暂缓（2026-12-04）。
+    assert len([cid for cid in ids if cid.startswith("agv-")]) == 42
     assert "agv-01-1" in ids
-    assert "agv-01-2" not in ids
-    # SOP04 本期先 block。
-    assert "agv-04-1" not in ids
     assert "agv-D17-1" in ids
     assert "agv-A07-7" in ids
+    assert "agv-A07-8" in ids
     assert "agv-03-4" in ids
     assert "agv-03-5" in ids
     assert "agv-03-6" in ids
+    assert "agv-03-7" in ids
 
 
 def test_asr_neighbor_names_aigc():
