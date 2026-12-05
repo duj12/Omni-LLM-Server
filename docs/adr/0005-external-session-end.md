@@ -19,6 +19,7 @@
 - 迎宾播放状态不再用一组布尔表示：`greet_playback_seen` / `greet_finished` / `greet_play_started` / `greet_play_ms` / `greet_since_finish_ms` 删除，`_ready_to_greet_next` 直接用 `not playback_active` 作为不叠播的门。
 - 外部结束不再按终端开关：host 的 `end_supported` 对所有终端返回真。
 - 2026-12-03：外部 END 播完即**全量 reset** InteractionCore——状态所有字段、Engine 去重闩/待问/在途探针一起清；只保留部署注入的 `rules`/`templates` 与会话的 `perception`/`terminal_kind`。重复请求的幂等只覆盖告别播放期间；完成后再次请求视为新一段接待。
+- 2026-12-05：全量 reset 的例外——reset 前**最后一位被迎的人**在 reset 后约 10 秒内不重复自动迎宾（按身份/轨迹识别）；不同的人照常迎。只由「告别 → END」武装，宿主 `reset_session` / `end_session` 不保留。见 `.scratch/greet-two/spec.md`。
 - 不采用「D25 先 END 再开新会话」：那会丢掉会话连续性，也会让 Agent 无谓清上下文。
 
 ## Considered Options
