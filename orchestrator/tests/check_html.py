@@ -200,11 +200,17 @@ def main() -> int:
         # ⚠️ 1280×720 q0.9 在 Android 大屏上单帧 60~110ms，25fps 把主线程
         #    打满，AlsaServer 收包被饿死（实测音频只跑到 36% 实时）。长边
         #    压到 640 后单帧 15~25ms —— 这条断言防止有人把尺寸改回去。
-        # Android 才降分辨率；Windows 浏览器麦路径保持 1280×720 q0.9
-        ("Android 只降自己的分辨率；浏览器路径仍 1280×720 q0.9",
-         "VIDEO_BOX_W = ON_ANDROID ? 640 : 1280" in html
-         and "VIDEO_BOX_H = ON_ANDROID ? 640 : 720" in html
-         and "VIDEO_Q = ON_ANDROID ? 0.6 : 0.9" in html),
+        # 2026-12：长边**一律 640**（不再按平台分档），质量 Android 0.6、桌面 0.8。
+        ("长边一律 640（Android 与桌面不再分档）",
+         "const VIDEO_BOX_W = 640;" in html
+         and "const VIDEO_BOX_H = 640;" in html
+         and "VIDEO_Q = ON_ANDROID ? 0.6 : 0.8" in html),
+        # ⚠️ 视频时间戳必须取**帧自己的采集时刻**（rVFC 元数据），不能取
+        #    grab 时刻 —— 相机管线有 Δ，后者会让录制/人脸/Omni 同时慢 Δ。
+        ("抓帧由 requestVideoFrameCallback 驱动（时间戳=帧采集时刻）",
+         "requestVideoFrameCallback" in html
+         and "frameCapturePerf" in html
+         and "ctxAtFromPerf" in html),
         # ⚠️ 人脸服务要 24fps —— 不许用降帧率来省 CPU
         ("保持 25fps（人脸服务要 24fps 输入）",
          "VIDEO_TICK_MS = 40" in html),

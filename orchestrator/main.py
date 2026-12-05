@@ -1050,16 +1050,21 @@ async def dispatch(sess: OrchestratorSession, msg: dict) -> None:
             tick = int(msg.get("video_tick_ms") or 0)
             only = bool(msg.get("audio_only"))
             seen = int(msg.get("samples_seen") or 0)
+            cam = int(msg.get("cam_latency_ms") or 0)
+            gap = int(msg.get("cam_gap_ms") or 0)
         except (TypeError, ValueError):
             logger.debug("client_stats 字段非法：%r", msg)
             return
+        # 相机延迟 = 帧回调时刻 − 帧采集时刻（客户端由 rVFC 元数据量出）。
+        # 它同时是录制/人脸/Omni 三路的 A/V 偏移来源，>150ms 要查抓帧。
+        cam_note = (f" 相机延迟={cam}ms/帧间隔={gap}ms" if cam > 0 else "")
         logger.info(
             "[%s] 客户端统计: rtf=%.2f 块率=%.1f/s 丢帧=%d 滞后=%dms "
             "视频累计=%d(跳过%d, %dms/帧)%s 上行积压=%.0fKB 客户端采样=%d"
-            "（服务端 clock=%.1fs）",
+            "（服务端 clock=%.1fs）%s",
             sess.session_id, rtf, rate, gaps, lag, sent, skipped, tick,
             " [仅音频]" if only else "", buf / 1024.0, seen,
-            sess.clock.seconds())
+            sess.clock.seconds(), cam_note)
         # 运动状态随采集健康度一起自愈（每 5s 一条）：客户端漏发
         # set_motion 时，这里能在一拍内把卡住的 true/false 纠正回来。
         mv = msg.get("moving")

@@ -247,7 +247,9 @@ def main() -> None:
         prov.process(JPEG, i * 640)
     check(len(prov._wav_frames) <= rpmod._WAV_MAX_FRAMES,
           f"帧队列 ≤ {rpmod._WAV_MAX_FRAMES}（实际 {len(prov._wav_frames)}）")
-    check(prov.wav_frames_dropped >= 80 - rpmod._WAV_MAX_FRAMES,
+    check(prov.wav_frames_dropped >= 80 - rpmod._WAV_MAX_FRAMES - 1,
+          # 会话首帧 t=0 与游标相等，属正常边界（静默跳过、不计丢帧）；
+          # 其余超出队列上限的帧才计丢帧。
           f"超出部分被计为丢帧（{prov.wav_frames_dropped}）")
 
     print("⑦ wav：AEC 断流 → 补静音保持 25Hz（speaking 必然 false）")

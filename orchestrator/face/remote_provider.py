@@ -229,6 +229,8 @@ class RemoteFaceProvider:
         self._wav_need_resync = False
         self.wav_blocks = 0
         self.wav_frames_dropped = 0
+        #: 收尾时算「实际送出的 WAV 帧率」，用来核对 25Hz 是否达标。
+        self._opened_at = time.monotonic()
 
         # ---- WAV 流水线（8773：发帧不等回执）--------------------------- #
         #: 在途请求上限（见 ``_WAV_MAX_INFLIGHT``）。
@@ -778,13 +780,30 @@ class RemoteFaceProvider:
         # 先把已到的回执收掉：既给人脸线程供帧，也腾出在途名额
         self._drain_wav_pipe()
 
-        # 发送预算 = 在途上限空闲数。正常情况下音频 1x 到达、回执
-        # ~50ms，一拍只发 1 帧；积压追赶时才连续补发（最多打满在途）。
+        # 发送预算 = 在途上限空闲数。音频按 ~100ms 块到达，所以一次到块
+        # 会连续发出 2~3 帧（每帧各带 40ms 音频）—— **到达是突发，
+        # 但时间戳/音频切片仍是连续的 40ms 步进**，8773 按 timestamp
+        # 落槽即可。音频没追到 frame_t 时**保留帧**，等下一块再发。
         budget = max(0, self._max_inflight - len(self._inflight_frames))
         while budget > 0 and self._wav_frames:
+            jpeg2, t2 = self._wav_frames[0]
+            # 帧已经落在音频游标后面：它的音频已被前一帧带走，只能丢。
+            # ⚠️ ``t2 == cursor``（会话首帧 t=0）是正常边界，静默跳过即可，
+            #    不计入丢帧 —— 否则「音频晚到」会被误报成错配。
+            if int(t2) <= self._wav_cursor:
+                self._wav_frames.popleft()
+                if int(t2) < self._wav_cursor:
+                    self.wav_frames_dropped += 1
+                    if (self.wav_frames_dropped == 1
+                            or self.wav_frames_dropped % 200 == 0):
+                        logger.warning("WAV 帧早于音频游标 —— 丢弃（第 %d 次）",
+                                       self.wav_frames_dropped)
+                continue
             with self._wav_lock:
-                avail = len(self._wav_buf)
-            if avail < 2:
+                avail = len(self._wav_buf) // 2
+            need = min(int(t2) - self._wav_cursor,
+                       _WAV_MAX_CHUNK_SAMPLES)
+            if avail < need:
                 if self.wav_fallback == "silence" \
                         and time.monotonic() - self._wav_last_feed > _WAV_STARVE_S:
                     # AEC 断流：补一片静音保持 25Hz 契约（speaking 必然
@@ -798,36 +817,44 @@ class RemoteFaceProvider:
                                        "补静音保持门控（speaking=false）",
                                        _WAV_STARVE_S)
                     continue          # 不消耗预算：下一轮就能发出
+                # 音频还没追到这一帧 ⇒ 保留帧等下一块。不能发「新画面 +
+                # 旧音频」，否则模型看到的声画是错位的，帧率也会被切碎。
                 break
-            jpeg2, t2 = self._wav_frames.popleft()
-            if self._send_wav(jpeg2, t2):
-                budget -= 1
-            # 发不出去（``need < 1``）的帧已出队，不消耗预算
+            if not self._send_wav(jpeg2, t2):
+                break
+            self._wav_frames.popleft()
+            budget -= 1
         return None
 
     def _send_wav(self, jpeg: bytes, frame_t: int) -> bool:
         """把一帧 + 「游标到本帧时刻」之间的音频（≤1s）写进流水线。
 
         取多少 = ``frame_t - 游标``（两者同在会话采样轴，0 = 首块音频首采样）。
-        服务端只要求「块间连续 + 因果（``wav_end_us <= timestamp_us``）」，
-        不要求每块固定 40ms，因此帧率低时每帧自然多带一点，而 25fps 时
-        仍恰好 640 采样/帧 —— 消耗恒等于 1x 音频产出，缓冲不会积压。
-        音频晚到时 ``avail`` 不够就只带现有的，剩下的留给下一帧。
+        **不凑够不发**：音频按 ~100ms 块到达，帧先留在队列里，块到了再按
+        40ms 切片连续发出 —— 每帧的 ``timestamp_us`` 因此正好等于它自己的
+        ``frame_t``，25fps 的 40ms 步进不会退化成音频块的碎步。
+        服务端只要求「块间连续 + 因果（``wav_end_us <= timestamp_us``）」；
+        帧率低于 25fps 时每帧自然多带一点，消耗仍恒等于 1x 音频产出。
 
         **只写不读**：返回是否成功进入流水线；回执由
-        ``_drain_wav_pipe`` 回收。
+        ``_drain_wav_pipe`` 回收。音频没追到 ``frame_t`` 时返回 False，
+        调用方保留该帧等下一块。
         """
         need = int(frame_t) - self._wav_cursor
         if need < 1:
-            # 本帧时刻之前没有未发送的音频（会话首帧 t=0、或时间戳没前进）：
-            # 发 1 个采样没有意义，还会把后续窗口切成 639，直接跳过这一帧。
+            # 本帧时刻之前没有未发送的音频（帧早于游标）：调用方已按
+            # ``t2 <= cursor`` 丢弃，这里只做防御。
             return False
         need = min(need, _WAV_MAX_CHUNK_SAMPLES)
         with self._wav_lock:
             avail = len(self._wav_buf) // 2
-            if avail < 1:
+            # ⚠️ **凑够这一帧的整段音频再发**。发局部会把 timestamp 标早，
+            #    模型看到「新画面 + 旧音频」，下一帧的 need 也被压缩，
+            #    帧间隔退化成音频块到达的碎步（2026-12-04 实测 16fps /
+            #    1~21ms 步进）。调用方会保留帧，等下一块音频再试。
+            if avail < need:
                 return False
-            n_samples = min(avail, need)
+            n_samples = need
             n_bytes = n_samples * 2
             buf = bytes(self._wav_buf[:n_bytes])
             del self._wav_buf[:n_bytes]
@@ -835,8 +862,9 @@ class RemoteFaceProvider:
         end_us = _samples_to_us(self._wav_cursor + n_samples)
         payload = {
             "session_id": self.session_id,
-            # 与 8PCM 同口径：帧时间戳 = 音频末端 ⇒ wav_end_us == timestamp_us，
-            # 因果区间与块间连续都由游标保证（不看墙钟、不看帧率）。
+            # 与 8PCM 同口径：帧时间戳 = 本帧时刻（凑满 need 后 end_us == frame_t）；
+            # wav 恰好覆盖 [上一帧时刻, 本帧时刻]，因果且连续，
+            # 不看墙钟、不看帧率。
             "timestamp_us": end_us,
             "frame_jpeg_b64": base64.b64encode(jpeg).decode("ascii"),
             "wav_base64": self._wav_b64(buf),
@@ -1064,5 +1092,13 @@ class RemoteFaceProvider:
         except Exception as exc:  # noqa: BLE001
             logger.info("远端人脸会话释放失败（可忽略，服务端有 TTL 兜底）：%s", exc)
         self._drop_conn()
-        logger.info("远端人脸已关闭: 帧 sent=%d failed=%d",
-                    self.frames_sent, self.frames_failed)
+        if self.wav_blocks:
+            dur = max(1e-6, time.monotonic() - self._opened_at)
+            logger.info("远端人脸已关闭: 帧 sent=%d failed=%d（WAV %d 帧，"
+                        "丢弃 %d 帧，实际 %.1f 帧/s）",
+                        self.frames_sent, self.frames_failed,
+                        self.wav_blocks, self.wav_frames_dropped,
+                        self.wav_blocks / dur)
+        else:
+            logger.info("远端人脸已关闭: 帧 sent=%d failed=%d",
+                        self.frames_sent, self.frames_failed)
