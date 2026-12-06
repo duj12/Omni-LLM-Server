@@ -211,6 +211,14 @@ def main() -> int:
          "requestVideoFrameCallback" in html
          and "frameCapturePerf" in html
          and "ctxAtFromPerf" in html),
+        # ⚠️ ALSA 音频的 ctx 必须与视频帧时刻用**同一个**平滑时钟。
+        #    混用（音频原始 `currentTime`、视频平滑）会让服务端锚点对带上
+        #    一个 80ms 量级的量化偏差：严格拟合过不了 20ms 门 → 整场退到
+        #    宽松映射 → 视频被系统性标晚 ~180ms（2026-12-05 AGV 实测：
+        #    浏览器路径 -20ms，ALSA 路径 -180ms）。
+        ("ALSA 音频 ctx 与视频共用平滑时钟（不用原始 currentTime）",
+         "const nowCtx = smoothCtxNow();" in html
+         and "alsaCtxAnchor" not in html),
         # ⚠️ 人脸服务要 24fps —— 不许用降帧率来省 CPU
         ("保持 25fps（人脸服务要 24fps 输入）",
          "VIDEO_TICK_MS = 40" in html),

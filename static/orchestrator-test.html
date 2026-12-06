@@ -1934,34 +1934,12 @@ async function startCapture() {
   //: 前者就是"画面比声音慢多少"的现场读数；后者用来验证帧节奏是否稳定。
   let _camLatEwma = 0, _camGapEwma = 40;
 
-  /** 抓帧用的 AudioContext 时刻 —— 在两次钟跳变之间用墙钟插值。
-   *
-   *  ⚠️ Android 某些设备的 `AudioContext.currentTime` 是**按 ~80ms 步进**
-   *  的（实测 16000Hz 下正好 1280 采样：0.08/0.08/0.08…）。直接拿来给
-   *  每帧打时间戳 ⇒ 2~4 帧共用一个时刻：服务端录制看起来只有 ~10fps，
-   *  人脸线程的单调保护还会丢掉一半以上的帧。服务端再精确的映射也救不
-   *  回来 —— 信息在客户端就丢了。
-   *
-   *  这里不改变**长期速率**（每次钟跳变都重锚到 raw），只把两次跳变之间
-   *  的空白用 `performance.now()` 填成毫秒级；并且保证单调不倒退。
-   */
-  let _ctxClock = null;              // {raw, base, wall}
-  function smoothCtxNow() {
-    if (!audioCtx) return 0;
-    const raw = audioCtx.currentTime;
-    const wall = performance.now();
-    if (!_ctxClock) {
-      _ctxClock = { raw: raw, base: raw, wall: wall };
-      return raw;
-    }
-    if (raw !== _ctxClock.raw) {
-      const est = _ctxClock.base + (wall - _ctxClock.wall) / 1000;
-      // 钟跳变是唯一权威，但墙钟外推偶尔会跑在前面（更新间隔 >80ms）——
-      // 取大值保证不倒退；偏差有界（一个量子），不会累积。
-      _ctxClock = { raw: raw, base: Math.max(raw, est), wall: wall };
-    }
-    return _ctxClock.base + (wall - _ctxClock.wall) / 1000;
-  }
+  //: 平滑 ctx 时钟是**全局**的（`smoothCtxNow`，见 ALSA 段）——视频帧时刻
+  //: 与 ALSA 音频块的 ctx 必须走同一个时钟。以前音频用原始
+  //: `currentTime`（Android ~80ms 步进）、视频用平滑值，锚点对带上了一个
+  //: 量化步长的系统偏差：严格拟合永远过不了 20ms 门，整场退到宽松映射，
+  //: 视频被系统性标晚 ~180ms（2026-12-05 AGV 实测）。
+  _ctxClock = null;                 // 新会话重新锚定
   /** 一帧的**采集时刻**（performance.now 时间基）。
    *
    *  为什么不用 `smoothCtxNow()`：那是"执行 grab 的时刻"。`<video>` 里
@@ -2304,7 +2282,6 @@ let alsaLastSeq = -1;
 let alsaLastRxLag = 0;            // 最新一帧的接收滞后（ms）
 let alsaSel = null;               // 自动选路结果 Set<int>，每个会话定一次
 let alsaCalib = null, alsaCalibN = 0, alsaCalibDone = false;
-let alsaCtxAnchor = null;         // {ctx, wall}：AudioContext ↔ 墙钟 的锚点对
 let alsaSkewMs = 0;               // 设备与浏览器是**两台机器**时的时钟偏差
 let alsaDropLogged = false;
 // ALSA 长连的自愈状态：以前 ws 一断就永久哑了（视频照发、音频全无），
@@ -2542,6 +2519,39 @@ function alsaDownmix(payload, ch, use) {
   return out;
 }
 
+/** 视频与 ALSA 音频**共用**的 AudioContext 时刻 —— 两次钟跳变之间用墙钟插值。
+ *
+ *  ⚠️ Android 某些设备的 `AudioContext.currentTime` 是**按 ~80ms 步进**的
+ *  （实测 16000Hz 下正好 1280 采样：0.08/0.08/0.08…）。直接拿来打时间戳
+ *  ⇒ 2~4 帧共用一个时刻：录制看起来只有 ~10fps，人脸线程的单调保护还会
+ *  丢掉一半以上的帧。
+ *
+ *  两条路必须用**同一个**平滑时钟：视频帧时刻（`ctxAtFromPerf`）与 ALSA
+ *  音频块的 ctx（`alsaCtxTimeOf`）。混用（音频 raw、视频平滑）会让锚点对
+ *  带上一个量化步长的系统偏差 —— 服务端严格拟合永远过不了 20ms 门，整场
+ *  退到宽松映射，视频被系统性标晚 ~180ms。
+ *
+ *  不改变长期速率：每次钟跳变都重锚到 raw，只填补跳变之间的空白；取大值
+ *  保证单调不倒退。
+ */
+let _ctxClock = null;              // {raw, base, wall}
+function smoothCtxNow() {
+  if (!audioCtx) return 0;
+  const raw = audioCtx.currentTime;
+  const wall = performance.now();
+  if (!_ctxClock) {
+    _ctxClock = { raw: raw, base: raw, wall: wall };
+    return raw;
+  }
+  if (raw !== _ctxClock.raw) {
+    const est = _ctxClock.base + (wall - _ctxClock.wall) / 1000;
+    // 钟跳变是唯一权威，但墙钟外推偶尔会跑在前面（更新间隔 >80ms）——
+    // 取大值保证不倒退；偏差有界（一个量子），不会累积。
+    _ctxClock = { raw: raw, base: Math.max(raw, est), wall: wall };
+  }
+  return _ctxClock.base + (wall - _ctxClock.wall) / 1000;
+}
+
 /** 第 sampleIdx 个采样（在已收到的采样轴上）的采集时刻，epoch ms。
  *
  *  ⚠️ **不要直接用逐帧时间戳**：USB 采集是批量调度的，`pcm_read` 返回后才
@@ -2576,22 +2586,24 @@ function alsaTsOfSample(sampleIdx) {
  */
 function alsaCtxTimeOf(sampleIdx) {
   if (!audioCtx) return 0;
-  const nowMs = Date.now();
-  if (!alsaCtxAnchor || nowMs - alsaCtxAnchor.wall > 1000) {
-    // 同一 tick 内取一对锚点；两钟都按真实时间走，1s 刷新足够
-    alsaCtxAnchor = { ctx: audioCtx.currentTime, wall: nowMs };
-  }
+  // ⚠️ 必须用 smoothCtxNow()（与视频帧时刻同一个时钟）。早先用原始
+  //    `currentTime`：Android 上它是 ~80ms 步进，锚点对因此带一个量化
+  //    步长的系统偏差 —— 服务端严格拟合永远过不了门（日志「锚点=none /
+  //    改用宽松映射」），视频被整体标晚 ~180ms，表现为音频超前画面。
+  const nowCtx = smoothCtxNow();
   let ts = alsaTsOfSample(sampleIdx);
   if (ts != null && alsaSkewMs) ts += alsaSkewMs;
   if (ts != null) {
-    let ago = (alsaCtxAnchor.wall - ts) / 1000;
-    if (ago < 0) ago = 0;                 // 抖动导致的"未来"时刻，夹到 0
-    if (ago <= 15) {                      // 再旧就说明时间戳对不上，走兜底
-      const v = alsaCtxAnchor.ctx - ago;
+    // age 必须从「现在」算：旧实现用距上次锚点刷新（最多 1s 前）的时间，
+    // 几乎每个块都超过 15ms 门 → 整场都在走下面的 50ms 兜底。
+    let age = (Date.now() - ts) / 1000;
+    if (age < 0) age = 0;                 // 抖动导致的"未来"时刻，夹到 0
+    if (age <= 1.0) {                     // 设备戳可信窗口（1s）
+      const v = nowCtx - age;
       if (v > 0) return v;
     }
   }
-  return Math.max(0.001, audioCtx.currentTime - 0.05);
+  return Math.max(0.001, nowCtx - 0.05);
 }
 
 /** 追加单声道样本，按 1600 精确切块后发送。
@@ -2927,7 +2939,7 @@ function startAlsaSource() {
   alsaRefPeak = [0, 0];
   alsaRefSel = null;
   alsaCalib = null; alsaCalibN = 0; alsaCalibDone = false;
-  alsaCtxAnchor = null;
+  _ctxClock = null;                 // 新连接重新锚定平滑 ctx 时钟
   alsaSkewMs = 0;
   alsaDropLogged = false;
   alsaOnBinary._skewChecked = false;
