@@ -118,6 +118,9 @@ def main() -> int:
         ("AEC 模式可选（browser/service/off）",
          'value="browser"' in html and 'value="service"' in html
          and 'value="off"' in html),
+        # AGV 默认走算法服务 AEC：浏览器 AEC 在外接麦（AlsaServer）上无从生效。
+        ("AEC 默认选算法服务（value=service 带 selected）",
+         '<option value="service" selected>' in html),
         ("显示声学延迟与落位锚点来源",
          "delay_ms" in html and "anchor_source" in html),
         ("设备标识随会话上报（用于记住延迟）",

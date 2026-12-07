@@ -171,8 +171,8 @@
              ⚠️ 顺序别调回 service 在前 —— 列表第一项就是浏览器默认选中的。
              选了会记住（localStorage），刷新后保持上次的选择。 -->
         <select id="aecMode">
-          <option value="browser">浏览器原生 AEC（默认；不受网络延迟影响）</option>
-          <option value="service">算法服务 AEC（需外放 + 实测 D）</option>
+          <option value="browser">浏览器原生 AEC（不受网络延迟影响）</option>
+          <option value="service" selected>算法服务 AEC（默认；需外放 + 实测 D）</option>
           <option value="off">不做回声消除</option>
         </select>
       </label>
@@ -995,9 +995,9 @@ function applyServerDefaults(defaults) {
 
 function selectedAecMode() {
   const el = $('aecMode');
-  // 兜底也用 browser（与 <select> 的第一项一致）—— 早先是 'service'，
-  // 而算法 AEC 需要外放 + 离线实测的 D，默认值不该要求这些前提。
-  return el ? el.value : 'browser';
+  // 兜底也用 service（与 <select> 的默认项一致）—— AGV 用外接麦，
+  // 浏览器原生 AEC 本来就无从生效（没有 MediaStream）。
+  return el ? el.value : 'service';
 }
 
 /** 恢复上次选择（刷新后保持），并绑定变更持久化。 */
@@ -1006,13 +1006,9 @@ function initAecMode() {
   if (!el) return;
   try {
     const saved = localStorage.getItem(AEC_MODE_KEY);
-    // ⚠️ 旧版本默认是 service，老用户 localStorage 里普遍存着它 ——
-    //    直接沿用会让"改默认值"对这些人完全无效。这里把它当**没选过**
-    //    处理，回到新的 browser 默认；用户之后手动选择仍会被记住。
-    if (saved && saved !== 'service') {
+    // 存档优先：用户手动选过就尊重；没选过则用页面默认（service）。
+    if (saved === 'browser' || saved === 'service' || saved === 'off') {
       el.value = saved;
-    } else if (saved === 'service') {
-      localStorage.removeItem(AEC_MODE_KEY);
     }
   } catch (e) { /* ignore */ }
   // onchange 在别处已绑（切换逻辑），这里只加持久化
