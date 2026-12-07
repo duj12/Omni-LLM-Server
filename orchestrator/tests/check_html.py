@@ -169,6 +169,10 @@ def main() -> int:
          and "resampleChunk16k(ev.data.audio, audioCtx.sampleRate)" in html),
         ("AudioContext 代号随会话上报（换 context 时锚点作废）",
          "audioEpoch" in html and "epoch: audioEpoch" in html),
+        ("播放边沿带浏览器诊断元数据（只落后台日志，不参与行为）",
+         "remaining_s:" in html and "audio_ctx_state:" in html
+         and "audio_ctx_time:" in html
+         and "response_id: (player && player.responseId)" in html),
         ("AudioContext 挂起时有恢复路径（手势监听兜底）",
          "pointerdown" in html and "audioCtx.resume()" in html),
         # ---- Android 兼容（旋转 + AlsaServer）----

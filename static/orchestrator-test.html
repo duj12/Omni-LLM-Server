@@ -392,7 +392,7 @@ function diagUpdate() {
   //
   //    多句连播时 remaining() 一直是正的（后一句紧接着排上），所以**不会**
   //    中途报 false —— 这正是"前一句播完立即播下一句"该有的表现。
-  reportPlaybackState(rem > 0.05);
+  reportPlaybackState(rem > 0.05, rem);
   el.innerHTML =
     `AudioContext: <b>${diag.ctxState}</b> @${diag.ctxRate}Hz${lat}　` +
     `TTS 帧 <b>${diag.frames}</b> / ${(diag.bytes/2/24000).toFixed(2)}s　` +
@@ -433,12 +433,23 @@ function scheduleDiagUpdate() {
  * **边沿触发**：只在状态真的翻转时发一条，不是每次 diagUpdate（10Hz）都发。
  * 判据与页面显示完全同源（同一个 `remaining()`），两处不会打架。 */
 let _lastPlaybackActive = null;      // null=还没报过（首次必发）
-function reportPlaybackState(active) {
+function reportPlaybackState(active, remainingS) {
   if (active === _lastPlaybackActive) return;
   _lastPlaybackActive = active;
   try {
     if (session && session.send) {
-      session.send({ type: 'playback', phase: active ? 'playing' : 'stopped' });
+      // 这些字段只用于后台结构化日志，不参与服务端播放/IC 判断。把浏览器
+      // 独有的 AudioContext 状态带上，事后才能区分「自然播完」「暂停后
+      // remaining 归零」和「AudioContext 被系统挂起」。
+      session.send({
+        type: 'playback',
+        phase: active ? 'playing' : 'stopped',
+        response_id: (player && player.responseId) || '',
+        remaining_s: Number.isFinite(remainingS) ? remainingS : null,
+        paused: !!(player && player._paused),
+        audio_ctx_state: audioCtx ? audioCtx.state : null,
+        audio_ctx_time: audioCtx ? audioCtx.currentTime : null,
+      });
     }
   } catch (e) { /* ignore */ }
   log('v', `播放状态 → ${active ? '在播' : '停止'}（上报 IC）`);

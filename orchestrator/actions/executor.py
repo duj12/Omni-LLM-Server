@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Optional
 
 import numpy as np
 
+from ..diagnostic_logging import log_tts_control
 from ..protocol import (TtsAudio, TtsCancel, TtsDelta, TtsEnd, TtsPause,
                         TtsResume, TtsStart)
 from ..downstream.interface import (Cancel, Describe, Emit, PauseTts,
@@ -682,6 +683,13 @@ class ActionExecutor:
         # ① 先让浏览器停 —— 必须在截断之前发，前端收到后掐断已排程的源，
         #    这样"参考轨清掉的那段"与"实际没播出的那段"才是同一段。
         if notify:
+            log_tts_control(
+                logger,
+                session_id=session.session_id,
+                command="cancel",
+                response_id=rid,
+                reason=reason,
+            )
             try:
                 await session.send_to_client(
                     TtsCancel(response_id=rid, reason=reason))
@@ -731,7 +739,9 @@ class ActionExecutor:
         #    但打断是**动作**而不是观察 —— 我们主动把源掐了，不必等回执。
         #    浏览器随后也会报一次 stopped，IC 那边是幂等覆盖，无害。
         try:
-            session._notify_playback_active(False)
+            session._notify_playback_active(
+                False, source="tts_cancel", phase="cancelled",
+                response_id=rid)
         except Exception:  # noqa: BLE001
             pass
         return rid
@@ -780,6 +790,14 @@ class ActionExecutor:
 
         session.pause_waiter(rid)
         try:
+            log_tts_control(
+                logger,
+                session_id=session.session_id,
+                command="pause",
+                response_id=rid,
+                reason=reason,
+                fade_ms=fade_ms,
+            )
             try:
                 await session.send_to_client(
                     TtsPause(response_id=rid, reason=reason, fade_ms=fade_ms))
@@ -845,7 +863,9 @@ class ActionExecutor:
         self._pause_gate = None
         self._cursor = None
         try:
-            session._notify_playback_active(False)
+            session._notify_playback_active(
+                False, source="tts_pause", phase="paused",
+                response_id=rid)
         except Exception:  # noqa: BLE001
             pass
         logger.info("已暂停 %s（%s）：淡出 %.0fms 后停在 %.2fs%s", rid, reason,
@@ -908,6 +928,14 @@ class ActionExecutor:
         # ④ 重新要一次起播承诺 —— 旧的承诺指向暂停前的时刻，已失效。
         session.clear_armed(rid)
         arm = self._arm(session, rid)
+        log_tts_control(
+            logger,
+            session_id=session.session_id,
+            command="resume",
+            response_id=rid,
+            reason=reason,
+            fade_ms=fade_ms,
+        )
         try:
             await session.send_to_client(
                 TtsResume(response_id=rid, reason=reason, fade_ms=fade_ms))
@@ -931,7 +959,9 @@ class ActionExecutor:
         if self._pause_gate is not None:
             self._pause_gate.set()
         try:
-            session._notify_playback_active(True)
+            session._notify_playback_active(
+                True, source="tts_resume", phase="resumed",
+                response_id=rid)
         except Exception:  # noqa: BLE001
             pass
         logger.info("续播 %s（%s）：从 %.2fs 处接着播（淡入 %.0fms），"

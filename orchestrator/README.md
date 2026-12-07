@@ -266,6 +266,46 @@ python -m orchestrator.main --host 0.0.0.0 --port 8100
 | `--no-aec` / `--no-asr` / `--no-omni` / `--no-tts` | 分开关闭各组件（便于定位问题） |
 | `--mock-tts` | 用本地正弦代替 TTS 服务（离线验证链路） |
 
+### 后台排障日志
+
+默认 `INFO` 已记录播放状态边沿、TTS 暂停/续播/取消、IC 的
+`YIELD/END` 决策快照和 ASR final。需要查看每条播放回执及 ASR partial 时，
+必须以 `DEBUG` **重启服务**。
+
+直接运行 Python 时用 `--log-level debug`（此路径不会直接读取
+`ORCH_LOG_LEVEL`）：
+
+```bash
+python -u -m orchestrator.main --host 0.0.0.0 --port 8100 \
+  --log-level debug 2>&1 | tee /tmp/orchestrator-debug.log
+```
+
+使用启动脚本时，脚本会把 `ORCH_LOG_LEVEL` 传给上述参数，并将输出写入日志
+文件。以 AGV gate 为例：
+
+```bash
+ORCH_LOG_LEVEL=debug \
+ORCH_LOG_FILE=/tmp/orch-agv-gate-debug.log \
+  bash orchestrator/run_orch_agv_gate.sh
+
+tail -f /tmp/orch-agv-gate-debug.log
+```
+
+不指定 `ORCH_LOG_FILE` 时，大屏脚本默认写
+`orch106-$PORT.log`，AGV/AGV gate 默认写 `orch106-agv-$PORT.log`。
+排查时先按 session id 缩小范围，再看固定前缀：
+
+```bash
+rg 'SESSION_ID' /tmp/orch-agv-gate-debug.log
+rg '\[(PLAYBACK_EDGE|TTS_CONTROL|IC_DECISION|ASR_FINAL|PLAYBACK_RECEIPT|ASR_PARTIAL)\]' \
+  /tmp/orch-agv-gate-debug.log
+```
+
+`PLAYBACK_RECEIPT` 与 `ASR_PARTIAL` 仅在 DEBUG 出现；其余四类为常开 INFO。
+发生提前停播时，按 `ASR_FINAL/ASR_PARTIAL → IC_DECISION → TTS_CONTROL →
+PLAYBACK_EDGE` 的顺序对照同一 session。日志只记录结构化状态，不记录音视频
+或 base64；transcript 会转义为单行并截断到 200 字符。
+
 ### ⚠️ 为什么必须 HTTPS
 
 浏览器只在**安全上下文**（`https://` 或 `localhost`）里给 `getUserMedia`

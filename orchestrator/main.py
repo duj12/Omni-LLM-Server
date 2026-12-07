@@ -41,6 +41,7 @@ from orchestrator.config import (  # noqa: E402
     terminal_allows_mode,
     terminal_default_mode,
 )
+from orchestrator.diagnostic_logging import log_ic_decision  # noqa: E402
 from orchestrator.protocol import (  # noqa: E402
     AudioChunk,
     ErrorMsg,
@@ -511,9 +512,18 @@ async def build_session(sid: str, cfg: Settings, send_to_client,
                     极难定位（实测踩过）。
                 """
                 blocks = state if isinstance(state, dict) else {}
+                t_ms = int(sess.clock.seconds() * 1000)
+                log_ic_decision(
+                    logger,
+                    session_id=sess.session_id,
+                    t_ms=t_ms,
+                    action=atype,
+                    sop=sop,
+                    blocks=blocks,
+                )
                 return sess._send_display(IcDisplay(
                     action=atype, sop=sop, text=text,
-                    t_ms=int(sess.clock.seconds() * 1000),
+                    t_ms=t_ms,
                     session=blocks.get("session"),
                     person=blocks.get("person"),
                     speech=blocks.get("speech"),
@@ -1078,6 +1088,9 @@ async def dispatch(sess: OrchestratorSession, msg: dict) -> None:
         # ⚠️ `sample_offset` 必须传下去 —— 它是前端报的「**实际播出**了
         # 多少采样」，是参考轨唯一可靠的观测值。早先这里漏传，服务端只能
         # 拿 `clock.now()` 猜，打断后新句往往已开始落位 → 猜错就切到新句。
+        remaining = msg.get("remaining_s")
+        ctx_now = msg.get("audio_ctx_time")
+        paused = msg.get("paused")
         await sess.on_playback_receipt(
             msg.get("response_id", ""), msg.get("phase", "started"),
             float(msg.get("ctx_time", 0.0)), int(msg.get("seq", 0)),
@@ -1085,6 +1098,14 @@ async def dispatch(sess: OrchestratorSession, msg: dict) -> None:
             start_ctx=float(msg.get("start_ctx") or 0.0),
             stop_ctx=float(msg.get("stop_ctx") or 0.0),
             epoch=int(msg.get("epoch") or 0),
+            client_remaining_s=(
+                float(remaining) if remaining is not None else None),
+            client_paused=paused if isinstance(paused, bool) else None,
+            audio_ctx_state=(
+                str(msg.get("audio_ctx_state"))
+                if msg.get("audio_ctx_state") is not None else None),
+            audio_ctx_time=(
+                float(ctx_now) if ctx_now is not None else None),
         )
     elif t == "calibrate":
         await sess.start_calibration()

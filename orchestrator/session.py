@@ -27,6 +27,8 @@ from typing import Any, Deque, Dict, List, Optional
 import numpy as np
 
 from .clock import SR, AudioFrame, SampleClock
+from .diagnostic_logging import (log_asr_event, log_playback_edge,
+                                 log_playback_receipt)
 from .protocol import MIC_CHUNK, PCM8_CHANNELS
 
 #: 是否额外保留散装视频转储（``-face.mjpeg`` / ``-omni.mjpeg`` + tsv）。
@@ -81,6 +83,9 @@ class OrchestratorSession:
         self.downstream = None
         self.executor = None
         self.send_to_client = None   # Callable[[Any], Awaitable[None]]
+        #: 上一次已记录/写入 IC 的实际播放状态。仅用于边沿日志去重；
+        #: 不参与播放或决策逻辑。
+        self._last_playback_active: Optional[bool] = None
         # 客户端能力位（session.start 的 caps）。有 ``playback_anchor`` 才
         # 会等浏览器的 armed 承诺 —— 旧客户端/存量测试没有这一位，因此
         # 完全走原来的预测路径，零回归。
@@ -1457,7 +1462,11 @@ class OrchestratorSession:
                                   sample_offset: int = 0,
                                   *, start_ctx: float = 0.0,
                                   stop_ctx: float = 0.0,
-                                  epoch: int = 0) -> None:
+                                  epoch: int = 0,
+                                  client_remaining_s: float | None = None,
+                                  client_paused: bool | None = None,
+                                  audio_ctx_state: str | None = None,
+                                  audio_ctx_time: float | None = None) -> None:
         """播放回执。
 
         ⚠️ 浏览器的 ``ctx_time``（AudioContext 秒）与我们的会话采样时钟
@@ -1467,6 +1476,22 @@ class OrchestratorSession:
         早期实现直接把 ``ctx_time`` 当采样位置用，导致写入位置变成大负数、
         参考轨读出来全是 0（AEC 的 farend 恒为静音）。不要退回那种做法。
         """
+        log_playback_receipt(
+            logger,
+            session_id=self.session_id,
+            phase=phase,
+            response_id=response_id,
+            ctx_time=ctx_time,
+            seq=seq,
+            sample_offset=sample_offset,
+            start_ctx=start_ctx,
+            stop_ctx=stop_ctx,
+            epoch=epoch,
+            remaining_s=client_remaining_s,
+            paused=client_paused,
+            audio_ctx_state=audio_ctx_state,
+            audio_ctx_time=audio_ctx_time,
+        )
         if self.closed or self.ref_track is None:
             return
 
@@ -1483,7 +1508,16 @@ class OrchestratorSession:
         #    多句连播时浏览器一路报 playing（后一句紧接着排上），中间不会
         #    掉到 stopped —— 正是"前一句播完立即播下一句"该有的表现。
         if phase in ("playing", "stopped"):
-            self._notify_playback_active(phase == "playing")
+            self._notify_playback_active(
+                phase == "playing",
+                source="client",
+                phase=phase,
+                response_id=response_id,
+                client_remaining_s=client_remaining_s,
+                client_paused=client_paused,
+                audio_ctx_state=audio_ctx_state,
+                audio_ctx_time=audio_ctx_time,
+            )
             return
 
         if phase == "armed":
@@ -2093,6 +2127,15 @@ class OrchestratorSession:
         from .protocol import AsrDisplay
         # 用户在说话 ⇒ 心跳让位给断句点触发（见 `_desc_loop`）。
         self._last_speech_at = time.monotonic()
+        log_asr_event(
+            logger,
+            session_id=self.session_id,
+            phase="partial",
+            t_ms=int(self.clock.seconds() * 1000),
+            text=self._asr_online_text,
+            state=st,
+            confidence=(msg or {}).get("confidence"),
+        )
         self._start_desc_on_asr(self._asr_online_text)
         self.post_downstream(AsrPartial(
             t=self.clock.now(), text=self._asr_online_text,
@@ -2113,6 +2156,16 @@ class OrchestratorSession:
         # 断句点也是一次语音活动 —— 心跳从这一刻起重新计时（下面那次
         # 断句触发的描述结束时会再推一次 `_desc_last_done_at`）。
         self._last_speech_at = time.monotonic()
+        log_asr_event(
+            logger,
+            session_id=self.session_id,
+            phase="final",
+            t_ms=int(self.clock.seconds() * 1000),
+            text=fin["text"],
+            state=st,
+            asr_index=fin.get("index"),
+            confidence=fin.get("confidence"),
+        )
         self.post_downstream(AsrFinal(
             t0=t0, t1=t1, text=fin["text"],
             confidence=fin["confidence"],
@@ -3005,18 +3058,44 @@ class OrchestratorSession:
                         "本会话第 %d 次）", self.session_id, ev.t / SR,
                         self.asr.cuts)
 
-    def _notify_playback_active(self, active: bool) -> None:
+    def _notify_playback_active(
+        self,
+        active: bool,
+        *,
+        source: str = "server",
+        phase: str = "",
+        response_id: str = "",
+        client_remaining_s: float | None = None,
+        client_paused: bool | None = None,
+        audio_ctx_state: str | None = None,
+        audio_ctx_time: float | None = None,
+    ) -> None:
         """告诉 InteractionCore「TTS 在不在出声」。
 
         ⚠️ PRD §3.2 明确：表达层事实（播完 / 已开口 / 是否在播）**由表达层写**
         —— 我们就是表达层，且只有我们知道真实播放状态。IC 的 SOP 07（抢话
         停播）/ 23 / 39 全靠它。
         """
+        active = bool(active)
+        if active != self._last_playback_active:
+            log_playback_edge(
+                logger,
+                session_id=self.session_id,
+                active=active,
+                source=source,
+                phase=phase,
+                response_id=response_id,
+                remaining_s=client_remaining_s,
+                paused=client_paused,
+                audio_ctx_state=audio_ctx_state,
+                audio_ctx_time=audio_ctx_time,
+            )
+            self._last_playback_active = active
         ic = getattr(self, "interaction", None)
         if ic is None:
             return
         try:
-            ic.ic.apply("apply_playback_active", playback_active=bool(active))
+            ic.ic.apply("apply_playback_active", playback_active=active)
         except Exception as exc:  # noqa: BLE001
             logger.debug("回写 playback_active 失败: %s", exc)
 

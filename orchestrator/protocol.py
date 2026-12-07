@@ -91,7 +91,7 @@ class VideoOmni:
 class PlaybackReceiptMsg:
     """播放回执 —— 驱动 AEC 参考轨的时钟。
 
-    四个 phase 的分工（``armed`` 是本次新增，也是最关键的一个）：
+    phase 的分工：
 
       · ``armed``     —— **承诺**。浏览器收到 ``tts.start`` 后立刻回一个
                         ``start_ctx``（它打算起播的时刻），此时音频还没到。
@@ -104,10 +104,13 @@ class PlaybackReceiptMsg:
       · ``ended``     —— 音频已全部交给播放器。**不代表播完**，绝不能截断。
       · ``cancelled`` —— 打断。带 ``sample_offset``（实测播出采样数）与
                         ``stop_ctx``，服务端据此把参考轨校到"真正播出过"。
+      · ``paused`` / ``resumed`` —— 软暂停停稳 / 从暂停点续播。
+      · ``playing`` / ``stopped`` —— 浏览器按 AudioContext 的真实播放进度
+                        上报的边沿；只有这两项定义 IC 的 playback_active。
     """
     response_id: str
     phase: Literal["armed", "started", "ended", "cancelled",
-                   "paused", "resumed"]
+                   "paused", "resumed", "playing", "stopped"]
     ctx_time: float = 0.0        # 兼容保留：服务端已不再读它
     seq: int = 0
     sample_offset: int = 0
@@ -115,6 +118,11 @@ class PlaybackReceiptMsg:
     start_ctx: float = 0.0       # armed: 承诺起播时刻；started: 实际排程时刻
     stop_ctx: float = 0.0        # cancelled: 实际停下的 ctx 时刻
     epoch: int = 0
+    # playing/stopped 的浏览器独有诊断，只落日志，不参与播放或 IC 判断
+    remaining_s: Optional[float] = None
+    paused: Optional[bool] = None
+    audio_ctx_state: Optional[str] = None
+    audio_ctx_time: Optional[float] = None
     type: Literal["playback"] = "playback"
 
 
