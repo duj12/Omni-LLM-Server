@@ -39,7 +39,7 @@
    - 无记忆、已过期 → 不拦；
    - 当前身份 HIGH 且记忆含 `id:` → 只看 `id:<uid>`；
    - 否则 → `person_greet_keys(state) & recent_greet_keys` 非空即拦。
-6. 规则装配：新增规则键（如 `RECENT_GREET = "recent_greet"`），默认表 `_FACE_VOICE`，AGV 表覆盖为 `()`；判断走 `rule_enabled()`，不在策略里按 `terminal_kind` 硬编码。
+6. 规则装配：新增规则键（如 `RECENT_GREET = "recent_greet"`），默认表 `_FACE_VOICE`；AGV 继承同表（full / face_voice 启用），判断走 `rule_enabled()`，不在策略里按 `terminal_kind` 硬编码。
 7. 不做滚动追加：reset 后迎的人由 `greeted_keys` 在会话内永久挡住；下一次 END 只快照当时的最后一位。追加 10 秒记录不改变任何判决。
 8. 快照只读暴露 `session.recent_greet_until_ms`，不新增事件。
 9. 不改编排服务的人脸/身份上报；所有判定在 IC 内（`AGENTS.md` 的 IC 归属约束）。
