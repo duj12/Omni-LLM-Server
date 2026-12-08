@@ -361,8 +361,11 @@ const diag = {
 // 当前播放器（onEvent 里建的），diagUpdate 要读它的播放进度
 let player = null;
 function diagUpdate() {
+  // ⚠️ `#audiostat` 面板可能不存在（精简布局/旧缓存页面）—— 它只影响显示，
+  //    播放状态上报**不能**因此跳过：IC 的 playback_active 全靠这里。
+  //    2026-12-07 实测：元素被删后整场没有一次 `playing`，IC 以为没在播，
+  //    附和（原来如此/嗯嗯好）直接走了 sop07 弃播让路。
   const el = $('audiostat');
-  if (!el) return;
   // ⚠️ outputLatency 是 D 里**会变的那部分**。它一跳，D 就跳，固定 D 的
   //    AEC 随即失效 —— 所以必须让它在页面上直接可见，不用用户做任何操作。
   const lat = audioCtx
@@ -393,6 +396,7 @@ function diagUpdate() {
   //    多句连播时 remaining() 一直是正的（后一句紧接着排上），所以**不会**
   //    中途报 false —— 这正是"前一句播完立即播下一句"该有的表现。
   reportPlaybackState(rem > 0.05, rem);
+  if (!el) return;      // 面板不存在：上报已发，只是没有显示可刷
   el.innerHTML =
     `AudioContext: <b>${diag.ctxState}</b> @${diag.ctxRate}Hz${lat}　` +
     `TTS 帧 <b>${diag.frames}</b> / ${(diag.bytes/2/24000).toFixed(2)}s　` +

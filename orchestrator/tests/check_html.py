@@ -121,6 +121,14 @@ def main() -> int:
         # AGV 默认走算法服务 AEC：浏览器 AEC 在外接麦（AlsaServer）上无从生效。
         ("AEC 默认选算法服务（value=service 带 selected）",
          '<option value="service" selected>' in html),
+        # ⚠️ 2026-12-07 实测：`#audiostat` 元素被删后，diagUpdate 首行的
+        #    早退把 reportPlaybackState 一起跳过 —— 整场没有一次 playing，
+        #    IC 以为没在播，附和被当成弃播后的用户话（sop07 YIELD）。
+        #    上报必须在「面板元素不存在」的早退之前。
+        ("播放状态上报不依赖 #audiostat 面板存在（早退在其之后）",
+         "reportPlaybackState(rem > 0.05" in html
+         and html.index("reportPlaybackState(rem > 0.05")
+         < html.index("if (!el) return;")),
         ("显示声学延迟与落位锚点来源",
          "delay_ms" in html and "anchor_source" in html),
         ("设备标识随会话上报（用于记住延迟）",
