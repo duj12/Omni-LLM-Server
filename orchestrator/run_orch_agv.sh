@@ -81,6 +81,15 @@ export ORCH_FACE_MAX_INFLIGHT="${ORCH_FACE_MAX_INFLIGHT:-4}"
 # 决定要不要客户端送 8ch（dump_pcm8 默认 1），两者互不影响。
 export ORCH_FACE_PCM8="${ORCH_FACE_PCM8:-0}"
 export G1_FACE_DEBUG="${G1_FACE_DEBUG:-0}"
+
+# ---- 声纹身份（宿主侧旁路；默认关）----
+export ORCH_SPEAKER_VERIFY="${ORCH_SPEAKER_VERIFY:-0}"
+export ORCH_SPEAKER_THRESHOLD="${ORCH_SPEAKER_THRESHOLD:-0.50}"
+export ORCH_SPEAKER_PROVISIONAL="${ORCH_SPEAKER_PROVISIONAL:-0.40}"
+export ORCH_SPEAKER_MODEL="${ORCH_SPEAKER_MODEL:-}"
+export ORCH_SPEAKER_REGISTRY="${ORCH_SPEAKER_REGISTRY:-}"
+export ORCH_SPEAKER_MIN_SPEECH_S="${ORCH_SPEAKER_MIN_SPEECH_S:-1.5}"
+export ORCH_SPEAKER_ENROLL_MIN_S="${ORCH_SPEAKER_ENROLL_MIN_S:-3.0}"
 # 唇动切分：8773 的多模态结论说「主说话人已停下」时，给 ASR 发一次
 # is_speaking=false，把当前 VAD 段提前收尾；后续音频走下一段识别。
 # 解决「说完一句、背景有人马上接话 → VAD 把两句合成一段」的问题。
@@ -265,6 +274,7 @@ echo "  唇动门控(ASR)   = $ORCH_ASR_LIP_GATE（保持 ${ORCH_ASR_LIP_HOLD_MS
 echo "  事件唇动确认    = $ORCH_LIP_CONFIRM（起点前 ${ORCH_LIP_CONFIRM_HOLD_MS}ms / 段末前 ${ORCH_LIP_CONFIRM_FINAL_HOLD_MS}ms / 宽限 ${ORCH_LIP_CONFIRM_GRACE_MS}ms / 尾 ${ORCH_LIP_CONFIRM_TAIL_MS}ms / 过期 ${ORCH_LIP_CONFIRM_STALE_MS}ms）" >&2
 echo "  短句能量兜底    = ${ORCH_LIP_CONFIRM_SHORT_LEVEL}（0=只看唇动）短句 ${ORCH_LIP_CONFIRM_SHORT_MS}ms / 宽限 ${ORCH_LIP_CONFIRM_SHORT_GRACE_MS}ms / 偏差 ${ORCH_LIP_CONFIRM_LEVEL_TOL_DB}dB / 冷启动 ${ORCH_LIP_CONFIRM_COLD_DBFS}dBFS" >&2
 echo "  AGV 运动信号    = ${ORCH_AGV_MOTION:-动态}（运动 = 同 voice_only 的旁路语义：不依赖人脸，全部 ASR 结果下发）" >&2
+echo "  声纹身份        = $ORCH_SPEAKER_VERIFY（threshold=$ORCH_SPEAKER_THRESHOLD provisional=$ORCH_SPEAKER_PROVISIONAL enroll_min=${ORCH_SPEAKER_ENROLL_MIN_S}s registry=${ORCH_SPEAKER_REGISTRY:-会话内}）" >&2
 echo "  python          = $PY" >&2
 echo "  音视频转储      = $ORCH_DUMP_AUDIO" >&2
 echo "  延迟记录        = $ORCH_DELAY_STORE" >&2

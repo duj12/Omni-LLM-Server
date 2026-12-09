@@ -427,6 +427,38 @@ class Settings:
     #: 4 ≈ 200ms 的余量（8773 单帧 45~65ms）。0/负数按 1 处理。
     face_max_inflight: int = field(default_factory=lambda: int(
         os.environ.get("ORCH_FACE_MAX_INFLIGHT", "4")))
+
+    # ---- 声纹身份（宿主侧旁路；不改 IC）--------------------------------- #
+    #: 总开关。开启后每句 ASR final 都会异步提声纹，结果进
+    #: ``AsrFinal.speaker_id`` / ``AsrSpeakerUpdate`` / 日志 / UI。
+    speaker_verify: bool = field(default_factory=lambda: os.environ.get(
+        "ORCH_SPEAKER_VERIFY", "0") not in ("0", "false", "False", ""))
+    #: ONNX 模型路径；空 = 用 xmov-spkv 包内置权重。
+    speaker_model: Optional[str] = field(default_factory=lambda: os.environ.get(
+        "ORCH_SPEAKER_MODEL") or None)
+    #: 命中阈值。AGV 近场实测 0.50 左右比 0.64 覆盖更好（见 AGV 评估报告）。
+    speaker_threshold: float = field(default_factory=lambda: float(
+        os.environ.get("ORCH_SPEAKER_THRESHOLD", "0.50")))
+    speaker_provisional: float = field(default_factory=lambda: float(
+        os.environ.get("ORCH_SPEAKER_PROVISIONAL", "0.40")))
+    speaker_margin: float = field(default_factory=lambda: float(
+        os.environ.get("ORCH_SPEAKER_MARGIN", "0.04")))
+    #: 识别最短时长；低于 enroll_min 的句子只比对、不新建 ID。
+    speaker_min_speech_s: float = field(default_factory=lambda: float(
+        os.environ.get("ORCH_SPEAKER_MIN_SPEECH_S", "1.5")))
+    #: 新建 ID 最短时长，对齐训练 wav_len=3.0。
+    speaker_enroll_min_s: float = field(default_factory=lambda: float(
+        os.environ.get("ORCH_SPEAKER_ENROLL_MIN_S", "3.0")))
+    speaker_max_speakers: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_SPEAKER_MAX_SPEAKERS", "8")))
+    #: 持久声纹库目录；空 = 只做会话内在线注册。
+    speaker_registry: str = field(default_factory=lambda: os.environ.get(
+        "ORCH_SPEAKER_REGISTRY", "").strip())
+    speaker_threads: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_SPEAKER_THREADS", "1")))
+    #: 音频环形缓冲长度。要覆盖 ASR 最长段 + 处理余量。
+    speaker_ring_s: float = field(default_factory=lambda: float(
+        os.environ.get("ORCH_SPEAKER_RING_S", "60")))
     #: **唇动切分**：用 8773 的多模态「主说话人是否在说话」结论，在用户
     #: 停下时给 ASR 发一次 ``is_speaking=false``，把当前 VAD 段提前收尾。
     #: 纯 VAD 只管能量停顿：说完一句、背景有人马上接话时会把两句合成一段。

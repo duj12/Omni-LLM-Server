@@ -17,9 +17,9 @@ from ..omni.state_schema import (
 )
 
 from ..downstream.interface import (
-    AsrFinal, AsrPartial, AsrStateUpdate, Describe, DownstreamAction,
-    DownstreamEvent, FaceIdentity, FaceLipState, FaceState, FaceWake,
-    OmniDescription, OmniState, PlaybackReceipt, Tick,
+    AsrFinal, AsrPartial, AsrSpeakerUpdate, AsrStateUpdate, Describe,
+    DownstreamAction, DownstreamEvent, FaceIdentity, FaceLipState, FaceState,
+    FaceWake, OmniDescription, OmniState, PlaybackReceipt, Tick,
     Speak, Cancel, PauseTts, ResumeTts,
 )
 from .agent import AgentClient
@@ -270,6 +270,9 @@ class InteractionDownstream:
         #: 最近一次 ASR 的 people 信息 —— ANSWER 时要带给 Agent
         self._transcript = ""
         self._identity_id: Optional[str] = None
+        #: 声纹旁路事实（宿主侧）。本期不喂 IC，只用于日志/UI/后续接入。
+        self._speaker_id: Optional[str] = None
+        self._speaker_score: float = -1.0
         self._display_name: Optional[str] = None
         #: 上一次 tick 的单调时刻（算 dt_ms）
         self._last_tick: Optional[float] = None
@@ -624,6 +627,10 @@ class InteractionDownstream:
                 self._identity_id = st["identity_id"]
             if st.get("display_name"):
                 self._display_name = st["display_name"]
+        elif isinstance(ev, AsrSpeakerUpdate):
+            # 宿主侧旁路：只缓存，不调用 IC（本期不做身份绑定）。
+            self._speaker_id = ev.speaker_id
+            self._speaker_score = ev.score
 
         pending.extend(self._drain_events())
         return await self._deliver(pending)

@@ -81,6 +81,9 @@ class OrchestratorSession:
         self.ref_track = None
         self.face_worker = None
         self.downstream = None
+        #: 声纹旁路（orchestrator/speaker.py）；None = 未启用。
+        self.speaker = None
+        self._last_final_text = ""
         self.executor = None
         self.send_to_client = None   # Callable[[Any], Awaitable[None]]
         #: 上一次已记录/写入 IC 的实际播放状态。仅用于边沿日志去重；
@@ -114,6 +117,8 @@ class OrchestratorSession:
             "aec_segments_out": 0,
             "aec_samples_out": 0,
             "down_dropped": 0,
+            "speaker_results": 0,
+            "speaker_new_ids": 0,
             "ticks": 0,
         }
         self._t_wall0 = time.monotonic()
@@ -762,6 +767,8 @@ class OrchestratorSession:
         只是回声没被消除。
         """
         seg = x.reshape(-1)
+        if self.speaker is not None:
+            self.speaker.push_audio(seg)
         # 无 AEC 时唇动吃上游 mic（浏览器原生 AEC 已消过回声）。
         self._feed_face_mono(seg)
         if self.asr is not None:
@@ -2176,6 +2183,24 @@ class OrchestratorSession:
             asr_index=fin["index"],
             state=st,
         ))
+        # ---- 声纹旁路（宿主侧）--------------------------------------- #
+        # 只提交，不等待：worker 完成后 post `AsrSpeakerUpdate` 补一条。
+        text_now = fin["text"] or ""
+        if text_now.strip():
+            self._last_final_text = text_now
+        if self.speaker is not None and text_now.strip():
+            overlap_prob = 0.0
+            overlap = st.get("overlap") if isinstance(st, dict) else None
+            if isinstance(overlap, dict):
+                try:
+                    overlap_prob = float(overlap.get("prob") or 0.0)
+                except (TypeError, ValueError):
+                    overlap_prob = 0.0
+            try:
+                self.speaker.submit(
+                    t0, t1, int(fin.get("index") or 0), overlap_prob)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[%s] 声纹提交失败: %s", self.session_id, exc)
         # 兜底：万一这段**一个部分结果都没有**（低置信度被服务端整段
         # 过滤），上面的部分结果路径就没点着火。此时至少把链路启起来，
         # 让**后续**几句有描述可发 —— 本句的 VLM 已经来不及，认了。
@@ -3176,6 +3201,8 @@ class OrchestratorSession:
                 seg = await asyncio.wait_for(self._aec_out_q.get(), timeout=0.5)
             except asyncio.TimeoutError:
                 continue
+            if self.speaker is not None:
+                self.speaker.push_audio(seg)
             if self.asr is not None:
                 # 唇动门控只作用于 ASR 上行：主说话人没在说时送静音，
                 # 音频时钟与采样数严格守恒（见 asr/lip_gate.py）。
@@ -3196,6 +3223,41 @@ class OrchestratorSession:
     # ------------------------------------------------------------------ #
     #  downstream
     # ------------------------------------------------------------------ #
+
+    def on_speaker_result(self, res) -> None:
+        """声纹 worker 完成回调（在事件循环里执行）。"""
+        from .downstream.interface import AsrSpeakerUpdate
+        from .protocol import AsrDisplay
+
+        self.stats["speaker_results"] = self.stats.get("speaker_results", 0) + 1
+        if res.is_new:
+            self.stats["speaker_new_ids"] = self.stats.get("speaker_new_ids", 0) + 1
+        logger.info(
+            "[%s] 声纹 asr_index=%s speaker=%s score=%.3f new=%s prov=%s "
+            "dur=%.2fs rms=%.1f orig_rms=%s gain=%.1fdB reason=%s",
+            self.session_id, res.asr_index, res.speaker_id, res.score,
+            res.is_new, res.provisional, res.duration_s, res.rms_dbfs,
+            res.original_rms_dbfs, res.gain_db, res.reason,
+        )
+        self.post_downstream(AsrSpeakerUpdate(
+            t=self.clock.now(),
+            asr_index=res.asr_index,
+            speaker_id=res.speaker_id,
+            score=res.score,
+            is_new=res.is_new,
+            provisional=res.provisional,
+            duration_s=res.duration_s,
+            rms_dbfs=res.rms_dbfs,
+            reason=res.reason,
+        ))
+        # 补发一条 display（文本不变，只多带 speaker_id）。纯 UI 旁路。
+        if res.speaker_id and self._last_final_text:
+            self._send_display(AsrDisplay(
+                phase="final",
+                text=self._last_final_text,
+                t_ms=int(self.clock.seconds() * 1000),
+                speaker_id=res.speaker_id,
+            ))
 
     def post_downstream(self, ev) -> None:
         """投递事件给下游。满时丢弃并计数（本阶段用无界策略：丢最旧）。"""
@@ -3619,6 +3681,11 @@ class OrchestratorSession:
                 self.face_worker.stop()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("face_worker 关闭异常: %s", exc)
+        if self.speaker is not None:
+            try:
+                self.speaker.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("speaker 关闭异常: %s", exc)
 
     def summary(self) -> str:
         wall = time.monotonic() - self._t_wall0

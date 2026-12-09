@@ -74,6 +74,26 @@ class AsrStateUpdate:
 
 
 @dataclass(frozen=True)
+class AsrSpeakerUpdate:
+    """某句 ASR final 的声纹结果（宿主侧旁路，不进 IC）。
+
+    ``AsrFinal.speaker_id`` 只有在结果恰好同步可用时才会填；默认路径是
+    final 先发出，worker 完成后补这条事件。``asr_index`` 与 ``AsrFinal``
+    对齐，便于 UI/日志把它绑回同一句。
+    """
+    asr_index: int
+    speaker_id: Optional[str] = None
+    score: float = -1.0
+    is_new: bool = False
+    provisional: bool = False
+    duration_s: float = 0.0
+    rms_dbfs: float = -240.0
+    reason: str = ""
+    t: int = 0
+    kind: Literal["asr.speaker"] = "asr.speaker"
+
+
+@dataclass(frozen=True)
 class AsrTurnSense:
     """ASR 的语义完整性判决。
 
@@ -265,7 +285,7 @@ class Tick:
 
 
 DownstreamEvent = Union[
-    AsrPartial, AsrFinal, AsrTurnSense, AsrStateUpdate,
+    AsrPartial, AsrFinal, AsrTurnSense, AsrStateUpdate, AsrSpeakerUpdate,
     OmniTurnSense, OmniDelta, OmniResponseDone, OmniDescription, OmniState,
     FaceWake, FaceIdentity, FaceLipState, FaceState,
     PlaybackReceipt, Tick,

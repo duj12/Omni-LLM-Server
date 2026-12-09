@@ -292,6 +292,8 @@ class AsrDisplay:
     #: 出问题时才能离线对齐（配合 orchdump 的转储一起看）。
     t_ms: int = 0
     state: Optional[dict] = None
+    #: 声纹旁路结果（宿主侧）。只在异步 worker 完成后补发；不影响控制流。
+    speaker_id: Optional[str] = None
     type: Literal["asr"] = "asr"
 
 

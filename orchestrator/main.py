@@ -606,6 +606,17 @@ async def build_session(sid: str, cfg: Settings, send_to_client,
     if cfg.enable_face and uses_face(sess.perception_mode):
         build_face(sess, cfg)
 
+    # ---- 声纹（宿主侧旁路；默认关）----
+    # 只透传 speaker_id/score 到 AsrFinal/AsrSpeakerUpdate/日志/UI；
+    # 本期不改 IC 的 policy/Agent。装不上包时降级禁用，不影响会话。
+    if cfg.speaker_verify and cfg.enable_asr:
+        try:
+            from orchestrator.speaker import SpeakerTracker
+            sess.speaker = SpeakerTracker(
+                cfg, session_id=sid, on_result=sess.on_speaker_result)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("[%s] 声纹启用失败，已禁用: %s", sid, exc)
+
     return sess
 
 
