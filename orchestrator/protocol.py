@@ -292,8 +292,15 @@ class AsrDisplay:
     #: 出问题时才能离线对齐（配合 orchdump 的转储一起看）。
     t_ms: int = 0
     state: Optional[dict] = None
+    #: 本句的 ASR 段序号（与 ``AsrFinal.index`` / 声纹任务对齐）
+    asr_index: Optional[int] = None
     #: 声纹旁路结果（宿主侧）。只在异步 worker 完成后补发；不影响控制流。
     speaker_id: Optional[str] = None
+    speaker_score: Optional[float] = None
+    speaker_new: Optional[bool] = None
+    speaker_provisional: Optional[bool] = None
+    speaker_duration_s: Optional[float] = None
+    speaker_reason: str = ""
     type: Literal["asr"] = "asr"
 
 

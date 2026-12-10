@@ -62,6 +62,10 @@
     # 听服务端 AEC 之后的音频（而不是原片里带旧播报回声的 mic）：
     # 上行仍是 mic+ref 原样送，只有**本地播放**换成 aec.monitor
     python orchestrator_replay.py ~/Downloads/xxx.mp4 --play-aec
+
+    # 把人脸框/身份、声纹分段、ASR 字幕烧进录制的 mp4（--save-video 默认烧）
+    python orchestrator_replay.py xxx.mkv --save-video out.mp4 \
+        --overlay-font /path/to/msyh.ttc
 """
 from __future__ import annotations
 
@@ -534,6 +538,8 @@ class FaceOverlay:
                  force_ascii: bool = False) -> None:
         self.scale = scale
         self.font = None
+        #: 字体像素高度随 ``--overlay-scale`` 变化（小分辨率视频要放大才看得清）
+        self.px = max(10, int(round(16 * scale)))
         self.ascii_only = force_ascii
         self.hint_shown = False
         if force_ascii:
@@ -547,7 +553,7 @@ class FaceOverlay:
         for p in cands:
             if p and os.path.exists(p):
                 try:
-                    self.font = ImageFont.truetype(p, 16)
+                    self.font = ImageFont.truetype(p, self.px)
                     break
                 except Exception:  # noqa: BLE001
                     continue
@@ -625,6 +631,7 @@ class FaceOverlay:
         标签区域只有几百像素宽，裁出来转换快到可以忽略。
         """
         if not self.ascii_only and self.font is not None:
+            s = s.replace("✓", "")   # 很多中文字体缺这个字形，会画成豆腐块
             from PIL import Image, ImageDraw
             th = self._font_h
             tw = self._font_w(s)
@@ -644,6 +651,7 @@ class FaceOverlay:
         for k, v in self._ASCII_MAP.items():
             s = s.replace(k, v)
         s = s.replace(" · ", " | ")
+        s = s.replace("✓", "")       # msyh 等字体缺这个字形，会变成豆腐块
         cv2.putText(img, s, org, cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3,
                     cv2.LINE_AA)          # 先描黑边，浅色背景上也看得清
         cv2.putText(img, s, org, cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1,
@@ -725,6 +733,7 @@ class FaceWindow:
                  play_audio: bool = False, mux_audio: bool = True,
                  play_speed: float = 1.0,
                  status: "Optional[StatusOverlay]" = None,
+                 burn_status: bool = False,
                  disp_scale: float = 0.0,
                  speaker: Optional["Speaker"] = None) -> None:
         self.video_path = video_path
@@ -738,6 +747,8 @@ class FaceWindow:
         self.mux_audio = mux_audio          # 把原片音轨混进输出的 mp4
         self.play_speed = play_speed
         self.status = status
+        #: 把声纹/ASR 字幕也烧进**录制的 mp4**（--save-video 时默认开）
+        self.burn_status = bool(burn_status)
         # 显示缩放系数。0 = 自动（按屏幕可用高度算，并留出任务栏/标题栏）；
         # >0 用指定值。**只影响窗口显示**，写进 mp4 的仍是全分辨率。
         self.disp_scale = disp_scale
@@ -925,6 +936,10 @@ class FaceWindow:
                 continue
             if self.overlay is not None:
                 self.overlay.draw(frame, msg, src_wh)
+            # 声纹/ASR 字幕：--save-video 时默认**烧进 mp4**（同样的帧也用于
+            # 窗口显示，所以只需画一次）。不需要烧录时用 --no-burn-status。
+            if self.status is not None and self.burn_status:
+                self.status.draw(frame)
             if self._proc is not None:
                 try:
                     self._proc.stdin.write(
@@ -932,10 +947,8 @@ class FaceWindow:
                 except Exception:  # noqa: BLE001 —— 编码器挂了就别再写
                     self._proc = None
             if self.show:
-                # ⚠️ 字幕/状态栏只画在**窗口这一份**上，不写进 mp4 ——
-                #    它们是服务端实时回的、与视频时间轴不严格对齐，
-                #    烧进文件会误导（也会把文件撑大）。
-                if self.status is not None:
+                # 不烧录时字幕/状态栏只画在**窗口这一份**上。
+                if self.status is not None and not self.burn_status:
                     self.status.draw(frame)
                 # ⚠️ 缩放**只作用于显示**：写进 mp4 的仍是全分辨率。
                 #    这里只做 resize 并把帧投进队列，**绝不碰 GUI** ——
@@ -1077,6 +1090,9 @@ class StatusOverlay:
         self.asr_partial = False
         # ASR 的五个状态量快照（说/抢/信/完），见 asr/client.py 的 AsrState
         self.asr_state: dict = {}
+        #: 最近的 ASR 段 + 声纹结果（每段一行，最多 4 行）
+        #: 每项：{idx, text, sid, score, new, prov, dur}
+        self.segments: List[dict] = []
         # TTS 是追加语义 —— 保留最近的几条
         self.tts_lines: List[str] = []
         # 状态栏
@@ -1103,6 +1119,34 @@ class StatusOverlay:
         self.asr_text = text or ""
         self.asr_partial = partial
         self.asr_state = state or {}
+
+    def add_segment(self, index: Optional[int], text: str) -> None:
+        """记录一条 ASR final（声纹结果稍后异步回填）。"""
+        if not text:
+            return
+        self.segments.append({"idx": index, "text": text})
+        del self.segments[:-4]
+
+    def set_speaker(self, index: Optional[int], text: str, *,
+                    sid: Optional[str], score: Optional[float],
+                    is_new: bool, provisional: bool,
+                    dur: Optional[float]) -> None:
+        """把声纹结果回填到对应的段（按 asr_index，退化时按文本匹配）。"""
+        target = None
+        for seg in reversed(self.segments):
+            if index is not None:
+                if seg.get("idx") == index:
+                    target = seg
+                    break
+            elif seg.get("text") == text:
+                target = seg
+                break
+        if target is None:
+            target = {"idx": index, "text": text}
+            self.segments.append(target)
+            del self.segments[:-4]
+        target.update(sid=sid, score=score, new=is_new,
+                      prov=provisional, dur=dur)
 
     def add_tts(self, text: str) -> None:
         """追加语义：新播报加一行（与网页 `ttslog` 一致）。"""
@@ -1145,21 +1189,53 @@ class StatusOverlay:
         return y1
 
     def draw(self, img) -> None:
-        """就地把字幕 + 状态栏画到帧上。"""
+        """就地把声纹分段 + ASR 字幕 + 状态栏画到帧上。"""
         H, W = img.shape[:2]
-        k = max(0.5, W / 1280.0) * self.scale     # 按帧宽自适应字号
+        k = max(1.0, W / 1280.0) * self.scale     # 按帧宽自适应字号
         lh = int(round(26 * k))
         pad = int(round(10 * k))
+        font_px = float(getattr(self.ovl, "px", 16))
 
-        # ---- 底部：ASR 字幕（替换语义，最多两行）----
+        # ---- 底部：声纹分段（每段一行）+ ASR 字幕（替换语义，最多两行）----
         asr = self.asr_text.strip()
-        if asr:
-            lines = self._wrap(asr, 42 if W < 1000 else 62)[-2:]
-            y0 = H - pad - lh * (len(lines) + 1) - pad
-            self._bar(img, y0, lh * len(lines) + pad * 2)
-            for i, ln in enumerate(lines):
+        asr_lines = (self._wrap(asr, 42 if W < 1000 else 62)[-2:]
+                     if asr else [])
+        seg_lines = []
+        for seg in self.segments[-4:]:
+            sid = seg.get("sid")
+            tag = sid or "未识别"
+            if seg.get("new"):
+                tag += " 新"
+            elif seg.get("prov"):
+                tag += " 暂"
+            bits = [tag]
+            if seg.get("score") is not None:
+                bits.append("%.2f" % float(seg["score"]))
+            if seg.get("dur"):
+                bits.append("%.1fs" % float(seg["dur"]))
+            prefix = " ".join(bits) + " | "
+            t = self._fit(prefix, seg.get("text") or "", W - 2 * pad)
+            seg_lines.append((prefix + t, seg))
+        total = len(seg_lines) + len(asr_lines)
+        if total:
+            y0 = H - pad - lh * total - pad
+            self._bar(img, y0, lh * total + pad * 2)
+            y = y0 + pad
+            for line, seg in seg_lines:
+                if seg.get("new"):
+                    col = (140, 255, 140)
+                elif seg.get("prov"):
+                    col = (120, 220, 255)
+                elif seg.get("sid"):
+                    col = (200, 240, 220)
+                else:
+                    col = (160, 170, 190)
+                self.ovl._text(img, line, (pad, y + lh - 6), col)
+                y += lh
+            for ln in asr_lines:
                 col = (120, 200, 255) if self.asr_partial else (150, 255, 170)
-                self.ovl._text(img, ln, (pad, y0 + pad + lh * (i + 1) - 4), col)
+                self.ovl._text(img, ln, (pad, y + lh - 6), col)
+                y += lh
 
         # ---- 右上角：状态栏 ----
         # ⚠️ 锚点 / ERLE / ferend 这三项（回声对齐诊断）已按需求**注释掉** ——
@@ -1181,7 +1257,8 @@ class StatusOverlay:
             st.append("TTS 空闲")
         # ASR 五个状态量里的四个档位（transcript 就是下面那行字幕）
         s = self.asr_state
-        if s:
+        # 窄视频（366 宽）放不下这一长行，直接不画，避免截断成半句
+        if s and W >= 700:
             st.append("说{} 抢{} 信{} 完{}".format(
                 s.get("user_speaking_confidence", "-"),
                 s.get("barge_in_confidence", "-"),
@@ -1198,11 +1275,27 @@ class StatusOverlay:
             self.ovl._text(img, ln, (W - bw + pad, pad + lh * i + lh - 6), col)
 
         # ---- 左上角：TTS 播报记录（追加语义）----
-        if self.tts_lines:
+        # 窄画面（366 宽）放不下右侧状态栏 + 左侧播报两栏，播报面板省略。
+        if self.tts_lines and W >= 700:
             self._bar(img, pad, lh * len(self.tts_lines) + pad, 0.45)
+            avail = max(60, W - bw - 3 * pad)
             for i, ln in enumerate(self.tts_lines):
-                self.ovl._text(img, "播 " + ln,
+                show = self._fit("播 ", ln, avail)
+                self.ovl._text(img, "播 " + show,
                                (pad, pad + lh * i + lh - 6), (170, 235, 255))
+
+    def _fit(self, prefix: str, text: str, max_w: int) -> str:
+        """按实际字宽截断，保证一行不超出画面（中文按 Pillow 度量）。"""
+        text = (text or "").replace("\n", " ")
+        if self.ovl.font is None or self.ovl.ascii_only:
+            n = max(4, int(max_w / max(1.0, self.ovl.px * 0.55)))
+            return text[:n] + ("…" if len(text) > n else "")
+        if self.ovl._font_w(prefix + text) <= max_w:
+            return text
+        t = text
+        while t and self.ovl._font_w(prefix + t) > max_w:
+            t = t[:-1]
+        return t + ("…" if t else "")
 
     @staticmethod
     def _wrap(text: str, n: int) -> List[str]:
@@ -1958,9 +2051,29 @@ class OrchestratorReplayClient:
             else:
                 self.asr_finals.append(txt)
                 self.last_asr_final_at = time.monotonic()
+                has_spk = "speaker_score" in m
                 if self.status is not None:
                     self.status.set_asr(txt, False, state)
+                    if has_spk:
+                        sid = m.get("speaker_id")
+                        score = m.get("speaker_score")
+                        is_new = bool(m.get("speaker_new"))
+                        prov = bool(m.get("speaker_provisional"))
+                        dur = m.get("speaker_duration_s")
+                        self.status.set_speaker(
+                            m.get("asr_index"), txt, sid=sid, score=score,
+                            is_new=is_new, provisional=prov, dur=dur)
+                    else:
+                        self.status.add_segment(m.get("asr_index"), txt)
                 print(f"\n  [{tms}ms ASR final] {txt} {tag}")
+                if has_spk:
+                    sid = m.get("speaker_id") or "未识别"
+                    flag = (" 新" if m.get("speaker_new")
+                            else " 暂" if m.get("speaker_provisional") else "")
+                    print(f"     声纹: {sid}{flag} "
+                          f"score={m.get('speaker_score')} "
+                          f"dur={m.get('speaker_duration_s')}s "
+                          f"reason={m.get('speaker_reason') or '-'}")
 
         elif t == "ic":
             # InteractionCore 的 Action 流（服务端决策 → 也推给 UI）。
@@ -2923,6 +3036,8 @@ async def main_async(args) -> int:
                             mux_audio=not args.no_source_audio,
                             play_speed=args.replay_speed, status=status,
                             disp_scale=args.disp_scale,
+                            burn_status=(bool(args.save_video)
+                                         and not args.no_burn_status),
                             speaker=speaker if window_plays_src else None)
         window.start()
         if not window.ok:
@@ -3103,6 +3218,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="不开窗")
     p.add_argument("--save-video", default="",
                    help="把带叠加层的视频存成 mp4（需 opencv-python + ffmpeg）")
+    p.add_argument("--no-burn-status", action="store_true",
+                   help="存 mp4 时不把声纹/ASR 字幕烧进画面（默认会烧）")
     p.add_argument("--video-crf", type=int, default=20,
                    help="x264 质量（越小越清晰越大，默认 20）")
     p.add_argument("--video-preset", default="veryfast",

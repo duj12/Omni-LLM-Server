@@ -2240,6 +2240,7 @@ class OrchestratorSession:
                 phase="final", text=fin["text"],
                 t_ms=int(self.clock.seconds() * 1000),
                 state=st,
+                asr_index=int(fin.get("index") or 0),
             ))
             # ---- ASR 断句触发（turn_trigger="asr"）----
             # OmniLLM 一直在以 force_listen 累积视听上下文（"边听边看"），
@@ -3299,13 +3300,20 @@ class OrchestratorSession:
             rms_dbfs=res.rms_dbfs,
             reason=res.reason,
         ))
-        # 补发一条 display（文本不变，只多带 speaker_id）。纯 UI 旁路。
-        if res.speaker_id and self._last_final_text:
+        # 补发一条 display（文本不变，带声纹字段）。纯 UI 旁路。
+        # speaker_id 为 None 也发：UI/回放需要在视频上标出"这句没有 ID"。
+        if self._last_final_text:
             self._send_display(AsrDisplay(
                 phase="final",
                 text=self._last_final_text,
                 t_ms=int(self.clock.seconds() * 1000),
+                asr_index=int(res.asr_index),
                 speaker_id=res.speaker_id,
+                speaker_score=float(res.score),
+                speaker_new=bool(res.is_new),
+                speaker_provisional=bool(res.provisional),
+                speaker_duration_s=float(res.duration_s),
+                speaker_reason=res.reason,
             ))
 
     def post_downstream(self, ev) -> None:
