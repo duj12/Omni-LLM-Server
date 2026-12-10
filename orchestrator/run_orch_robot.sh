@@ -108,7 +108,10 @@ export ORCH_SPEAKER_PROVISIONAL="${ORCH_SPEAKER_PROVISIONAL:-0.40}"
 export ORCH_SPEAKER_MODEL="${ORCH_SPEAKER_MODEL:-}"
 export ORCH_SPEAKER_REGISTRY="${ORCH_SPEAKER_REGISTRY:-}"
 export ORCH_SPEAKER_MIN_SPEECH_S="${ORCH_SPEAKER_MIN_SPEECH_S:-1.5}"
-export ORCH_SPEAKER_ENROLL_MIN_S="${ORCH_SPEAKER_ENROLL_MIN_S:-3.0}"
+#: 新建 ID 最短时长。默认 3.0 与训练 wav_len 对齐；机器人场景第一个声音
+#: 可能是画外音，目标交互人可能第二/第三个才出现，所以放宽到识别下限
+#: 1.5s —— 每个陌生声音都能在线注册一次（会话内，session 结束即清）。
+export ORCH_SPEAKER_ENROLL_MIN_S="${ORCH_SPEAKER_ENROLL_MIN_S:-1.5}"
 
 # 算法 AEC 的 D 必须按设备实测；250ms 只是占位，默认仍为浏览器 AEC。
 export ORCH_AEC_DEFAULT_DELAY_MS="${ORCH_AEC_DEFAULT_DELAY_MS:-250}"
