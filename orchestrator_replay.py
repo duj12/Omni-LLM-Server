@@ -54,6 +54,10 @@
     # 回放编排自己的录制：mkv 的音轨是 8 声道原始输入（ch2-5 麦 + ch6-7 回采）
     # ⇒ mic/ref 自动拆出来、AEC 自动走 service（服务端真 AEC，与真机同路径）
     python orchestrator_replay.py /data/.../orchdump/agv/s/xxx-raw.mkv
+
+    # 2 声道测试用例：ch0=mic、ch1=回采（接反了用 --mic-ch 1 --ref-ch 0）
+    # ⇒ 同样走服务端真 AEC
+    python orchestrator_replay.py ~/Downloads/xxx.mp4
 """
 from __future__ import annotations
 
@@ -1533,7 +1537,8 @@ class OrchestratorReplayClient:
                  agent_grpc: str = "",
                  ic_enabled: Optional[bool] = None,
                  perception_mode: str = "full",
-                 terminal_kind: str = "large_screen") -> None:
+                 terminal_kind: str = "large_screen",
+                 record_raw: bool = False) -> None:
         self.url = url
         self.clock = clock
         self.aec_mode = aec_mode
@@ -1552,6 +1557,8 @@ class OrchestratorReplayClient:
         self.perception_mode = perception_mode
         #: 本场扮演的终端形态：在 hello 里声明，服务端据此选 IC 实现。
         self.terminal_kind = terminal_kind
+        #: 请求服务端转储（服务端还需配 ORCH_DUMP_AUDIO）。
+        self.record_raw = record_raw
         #: IC 的 Action 流（收到就记；可选落 JSONL 供 viz 工具用）
         self.ic_actions: List[dict] = []
         self._ic_fh = None
@@ -1637,6 +1644,8 @@ class OrchestratorReplayClient:
             payload["ic"] = {"agent_grpc": self.agent_grpc}
         if self.ic_enabled is False:
             payload.setdefault("ic", {})["enabled"] = False
+        if self.record_raw:
+            payload["record_raw"] = True
         await self.ws.send(json.dumps(payload, ensure_ascii=False))
         # 等 session.ready
         while True:
@@ -2164,7 +2173,9 @@ def _read_audio_2d(path: str) -> Tuple[np.ndarray, int]:
         return x, int(sr)
     except Exception:  # noqa: BLE001 —— 不是音频文件（如 mkv），交给 ffmpeg
         pass
-    ch = 8 if _audio_channels(path) == 8 else 1
+    nch = _audio_channels(path)
+    # 只保留 1/2/8 声道的原始布局；其它声道数照旧交给 ffmpeg 下混。
+    ch = nch if nch in (1, 2, 8) else 1
     cmd = ["ffmpeg", "-y", "-i", path, "-vn",
            "-acodec", "pcm_f32le", "-ar", str(SR), "-ac", str(ch),
            "-f", "f32le", "pipe:1"]
@@ -2177,12 +2188,17 @@ def _read_audio_2d(path: str) -> Tuple[np.ndarray, int]:
 
 def load_replay_audio(path: str,
                       max_s: Optional[float] = None,
-                      ref_ch: str = "") -> ReplayAudio:
-    """读 wav/flac/mkv → mic（+ ref / pcm8 若来源是 8 声道）。
+                      ref_ch: str = "",
+                      mic_ch: str = "") -> ReplayAudio:
+    """读 wav/flac/mkv/mp4 → mic（+ ref / pcm8 若来源带对应通道）。
 
     8 声道布局（设备固定）：ch0,1 空 · ch2-5 阵列麦 · ch6,7 播报回采 ——
     与前端 ``alsaDownmix`` / ``sendChunk`` **同一规则**：mic=ch2-5 均值、
     ref=ch6-7 均值。直接 ``mean(axis=1)`` 会把播报回声混进麦克风。
+
+    2 声道布局（测试用例常见）：默认 ch0=mic、ch1=回采；可用
+    ``--mic-ch`` / ``--ref-ch`` 互换。带 ``ref`` 时 ``--aec-mode auto``
+    会走服务端真 AEC。
     """
     x, sr = _read_audio_2d(path)
     notes: List[str] = []
@@ -2215,6 +2231,19 @@ def load_replay_audio(path: str,
                 + ("-".join(str(c) for c in chs)
                    if len(chs) > 1 else f"ch{chs[0]}")
                 + "（服务端真 AEC，D=0）")
+    elif x.shape[1] == 2:
+        # 2ch 测试用例：默认 ch0=mic、ch1=回采（可用 --mic-ch/--ref-ch 颠倒）
+        try:
+            mi = int(mic_ch) if mic_ch.strip() else 0
+            ri = int(ref_ch) if ref_ch.strip() else 1
+        except ValueError:
+            raise SystemExit("--mic-ch / --ref-ch 必须是 0 或 1")
+        if mi not in (0, 1) or ri not in (0, 1) or mi == ri:
+            raise SystemExit(
+                f"2 声道输入：--mic-ch={mi} --ref-ch={ri} 无效（须为 0/1 且不同）")
+        mic = x[:, mi]
+        ref = x[:, ri]
+        desc = f"2ch：mic=ch{mi} ref=ch{ri}（服务端真 AEC，D=0）"
     elif x.shape[1] == 1:
         mic = x[:, 0]
         desc = "单声道（无 farend，AEC 参考由服务端 TTS 轨提供）"
@@ -2714,7 +2743,8 @@ async def main_async(args) -> int:
     # 8 声道来源（`-raw8.flac` / 新的 mkv）会同时给出 mic + farend + pcm8，
     # 这样 replay 与在线页面走**同一条** AEC 链路（ref 逐采样对齐，D=0）。
     ra = load_replay_audio(src, max_s=args.max_audio_s,
-                           ref_ch=getattr(args, "ref_ch", ""))
+                           ref_ch=getattr(args, "ref_ch", ""),
+                           mic_ch=getattr(args, "mic_ch", ""))
     audio = ra.mic
     if args.audio_seconds:
         _n = int(args.audio_seconds * SR)
@@ -2811,7 +2841,8 @@ async def main_async(args) -> int:
         agent_grpc=args.agent_grpc,
         ic_enabled=(False if args.no_ic else None),
         perception_mode=args.perception_mode,
-        terminal_kind=args.terminal_kind)
+        terminal_kind=args.terminal_kind,
+        record_raw=args.record_raw)
     if asr_params:
         print(f"  ASR 参数覆盖：{asr_params}")
     if args.system_prompt:
@@ -2949,8 +2980,12 @@ def build_parser() -> argparse.ArgumentParser:
                         "约 341KB/s）。auto（默认）= 只在服务端 session.ready "
                         "声明 want_pcm8 时发")
     p.add_argument("--ref-ch", default="",
-                   help="覆盖 farend 采样通道（如 \"6\"）。默认 ch6+ch7 均值；"
-                        "AGV 上 ch7 常为数字静音时自动只取活跃那路")
+                   help="覆盖 farend 采样通道：8ch 如 \"6\"（默认 ch6+ch7 均值，"
+                        "AGV 上 ch7 常为数字静音时自动只取活跃那路）；"
+                        "2ch 用 \"0\"/\"1\"（默认 ch1）")
+    p.add_argument("--mic-ch", default="",
+                   help="2ch 输入里 mic 的通道（默认 ch0）；回采在另一路。"
+                        "若两路接反了用 --mic-ch 1 --ref-ch 0")
     p.add_argument("--max-audio-s", type=float, default=None,
                    help="限制音频时长（秒），默认整段")
     p.add_argument("--audio-seconds", type=float, default=0.0,
@@ -3055,6 +3090,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--terminal-kind", default="large_screen",
         choices=[kind.value for kind in TerminalKind],
         help="本场扮演的终端形态（默认 large_screen）；AGV 用例传 agv")
+    p.add_argument(
+        "--record-raw", dest="record_raw", action="store_true", default=False,
+        help="请求服务端转储本场音视频（服务端需配 ORCH_DUMP_AUDIO）")
     return p
 
 
