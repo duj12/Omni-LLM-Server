@@ -1203,9 +1203,9 @@ class StatusOverlay:
             sid = seg.get("sid")
             tag = sid or "未识别"
             if seg.get("new"):
-                tag += " 新"
+                tag += " 新"          # 本句新建的会话 ID
             elif seg.get("prov"):
-                tag += " 暂"
+                tag += " 旧"          # 命中会话里已有的 ID（暂定置信）
             bits = [tag]
             if seg.get("score") is not None:
                 bits.append("%.2f" % float(seg["score"]))
@@ -1984,7 +1984,7 @@ class OrchestratorReplayClient:
                 if has_spk:
                     sid = m.get("speaker_id") or "未识别"
                     flag = (" 新" if m.get("speaker_new")
-                            else " 暂" if m.get("speaker_provisional") else "")
+                            else " 旧" if m.get("speaker_provisional") else "")
                     print(f"     声纹: {sid}{flag} "
                           f"score={m.get('speaker_score')} "
                           f"dur={m.get('speaker_duration_s')}s "
