@@ -278,6 +278,8 @@ async def build_session(sid: str, cfg: Settings, send_to_client,
     # 原始视频录制：**只认前端显式请求**。不能默认开 —— replay 工具也会
     # 连进来发 video_face，默认开就会在复现时又写一份原始转储，越滚越多。
     sess.enable_raw_record(bool(hello and hello.get("record_raw")))
+    # AEC 监听同样只认客户端显式请求（回放工具 --play-aec 用）。
+    sess.enable_aec_monitor(bool(hello and hello.get("aec_monitor")))
 
     # ---- AEC ----
     # 只有「算法服务 AEC」模式才连云端；「浏览器原生 AEC」在前端做，
@@ -932,6 +934,9 @@ async def handle_client(ws, cfg: Settings) -> None:
             # AEC 感知查询（snr_db / noise.burst 的唯一权威）。off 模式下
             # 这个协程立刻返回；服务端不支持时会打一行日志后退出。
             tasks.append(asyncio.create_task(sess.run_aec_perception()))
+            # AEC 监听（回放调试）：只在客户端显式请求时起。
+            if sess._aec_monitor:
+                tasks.append(asyncio.create_task(sess.run_aec_monitor()))
         if sess.asr is not None:
             tasks.append(asyncio.create_task(sess.run_asr_recv()))
         if sess.omni is not None:

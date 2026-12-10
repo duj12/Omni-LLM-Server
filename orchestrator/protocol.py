@@ -384,6 +384,19 @@ class SessionStats:
 
 
 @dataclass
+class AecMonitor:
+    """AEC 之后的单声道音频（调试监听；客户端显式请求才发）。
+
+    用于 `orchestrator_replay.py --play-aec`：回放时听到的是**服务端 AEC
+    实际输出**，而不是原片里带旧播报回声的 mic。不影响 ASR/Omni 路径。
+    """
+    audio_b64: str = ""
+    seq: int = 0
+    sample_rate: int = 16000
+    type: Literal["aec.monitor"] = "aec.monitor"
+
+
+@dataclass
 class ErrorMsg:
     code: str
     message: str

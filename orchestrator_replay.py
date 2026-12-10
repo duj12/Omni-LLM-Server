@@ -58,6 +58,10 @@
     # 2 声道测试用例：ch0=mic、ch1=回采（接反了用 --mic-ch 1 --ref-ch 0）
     # ⇒ 同样走服务端真 AEC
     python orchestrator_replay.py ~/Downloads/xxx.mp4
+
+    # 听服务端 AEC 之后的音频（而不是原片里带旧播报回声的 mic）：
+    # 上行仍是 mic+ref 原样送，只有**本地播放**换成 aec.monitor
+    python orchestrator_replay.py ~/Downloads/xxx.mp4 --play-aec
 """
 from __future__ import annotations
 
@@ -1538,7 +1542,8 @@ class OrchestratorReplayClient:
                  ic_enabled: Optional[bool] = None,
                  perception_mode: str = "full",
                  terminal_kind: str = "large_screen",
-                 record_raw: bool = False) -> None:
+                 record_raw: bool = False,
+                 play_aec: bool = False) -> None:
         self.url = url
         self.clock = clock
         self.aec_mode = aec_mode
@@ -1559,6 +1564,9 @@ class OrchestratorReplayClient:
         self.terminal_kind = terminal_kind
         #: 请求服务端转储（服务端还需配 ORCH_DUMP_AUDIO）。
         self.record_raw = record_raw
+        #: 播放服务端 AEC 后的音频（请求 aec.monitor 回传）。
+        self.play_aec = play_aec
+        self.aec_monitor_blocks = 0
         #: IC 的 Action 流（收到就记；可选落 JSONL 供 viz 工具用）
         self.ic_actions: List[dict] = []
         self._ic_fh = None
@@ -1646,6 +1654,8 @@ class OrchestratorReplayClient:
             payload.setdefault("ic", {})["enabled"] = False
         if self.record_raw:
             payload["record_raw"] = True
+        if self.play_aec:
+            payload["aec_monitor"] = True
         await self.ws.send(json.dumps(payload, ensure_ascii=False))
         # 等 session.ready
         while True:
@@ -1920,6 +1930,16 @@ class OrchestratorReplayClient:
                                      stop_ctx=self.clock.now())
             if self.verbose:
                 print(f"\n  [tts.cancel {rid}] 已播 {played/SR:.2f}s")
+
+        elif t == "aec.monitor":
+            # 服务端 AEC 后的音频：只用于本地监听，替代原片里带回声的 mic
+            if self.play_aec:
+                self.aec_monitor_blocks += 1
+                if self.speaker is not None:
+                    pcm = np.frombuffer(
+                        base64.b64decode(m["audio_b64"]), dtype=np.int16)
+                    self.speaker.play_source(
+                        pcm, sample_rate=int(m.get("sample_rate") or SR))
 
         elif t == "asr":
             txt = m.get("text", "")
@@ -2371,7 +2391,9 @@ async def run_replay(client: OrchestratorReplayClient, audio: np.ndarray,
     # 两个开关分别报，别再含糊地说"本地播放"
     _tts_ok = client.speaker is not None and client.speaker.ok
     _src_ok = ((window is not None and window._speaker is not None)
-               or (src_speaker is not None and src_speaker.ok))
+               or (src_speaker is not None and src_speaker.ok)
+               or (client.play_aec and client.speaker is not None
+                   and client.speaker.ok))
     # 关掉的原因可能是 --mute（一次关两个）也可能是各自的 --no-play-*，
     # 提示别写死其中一个 —— 用 --mute 时会显示成"（--no-play-audio）"，
     # 让人以为参数没生效。
@@ -2379,7 +2401,9 @@ async def run_replay(client: OrchestratorReplayClient, audio: np.ndarray,
             else "--no-play-audio" if not args.play_audio else "")
     _how_t = ("--mute" if not args.play_all
               else "--no-play-tts" if not args.play_tts else "")
-    print(f"  输入音频  ：{'开' if _src_ok else '关'}" + (f"（{_how}）" if _how else ""))
+    _src_txt = ("开（服务端 AEC）" if getattr(client, "play_aec", False) and _src_ok
+                else "开" if _src_ok else "关")
+    print(f"  输入音频  ：{_src_txt}" + (f"（{_how}）" if _how else ""))
     print(f"  TTS 声音  ：{'开' if _tts_ok else '关'}" + (f"（{_how_t}）" if _how_t else ""))
     if play_tts and not _tts_ok:
         err = client.speaker.err if client.speaker else "未启用"
@@ -2704,6 +2728,10 @@ def print_summary(client: OrchestratorReplayClient, wall: float) -> None:
         _print_wrapped(r.text, indent="        ")
     print(f"  ASR           : {client.asr_partials} 个部分结果 / "
           f"{len(client.asr_finals)} 个最终结果")
+    if client.play_aec:
+        print(f"  AEC 监听      : {client.aec_monitor_blocks} 块"
+              + ("（0 = 服务端没回传，检查 AEC 是否 service 模式）"
+                 if not client.aec_monitor_blocks else ""))
     for t in client.asr_finals:
         _print_wrapped(t, indent="      · ", hang="        ")
     # ⚠️ 落位锚点汇总（AEC 对齐诊断）已按需求注释掉。`anchor_sources` 与
@@ -2761,6 +2789,21 @@ async def main_async(args) -> int:
     elif args.aec_mode == "off" and ra.ref is not None:
         print("  ⚠️ 输入带 farend 但 --aec-mode=off —— 服务端不会做回声消除")
 
+    # ---- 监听播放用哪路音频 ----
+    # --play-aec：请求服务端回传 AEC 输出，本地放这一路；原片里带旧播报
+    # 回声的 mic 就不再播放（上行仍是原始 mic+ref，服务端 AEC 不变）。
+    play_aec = bool(args.play_aec) and args.play_all
+    if play_aec:
+        if ra.ref is None:
+            print("  ⚠️ --play-aec 需要 mic+回采（8ch 或 2ch）；回退到原片播放")
+            play_aec = False
+        elif args.aec_mode != "service":
+            print(f"  ⚠️ --play-aec 需要 AEC 走服务端（当前 {args.aec_mode}）；"
+                  "回退到原片播放")
+            play_aec = False
+        else:
+            print("  播放音频  ：服务端 AEC 后（aec.monitor）")
+
     from orchestrator.perception import uses_face as _mode_uses_face
     from orchestrator.perception import uses_vision as _mode_uses_vision
 
@@ -2807,12 +2850,12 @@ async def main_async(args) -> int:
         print("  ⚠️ 没检测到显示器 —— 自动不开窗（继续跑，只是看不到画面）")
         want_show = False
     window_plays_src = bool(
-        args.video and want_show and not args.no_source_audio)
-    pure_src = bool(play_src and not args.video)
+        args.video and want_show and not args.no_source_audio and not play_aec)
+    pure_src = bool(play_src and not args.video and not play_aec)
 
     # TTS、视频原片、纯音频原片共用**一条**输出。再开第二条会抢同一块声卡。
     speaker: Optional[Speaker] = None
-    if play_tts or window_plays_src or pure_src:
+    if play_tts or window_plays_src or pure_src or play_aec:
         speaker = Speaker(device=args.audio_device)
         if not speaker.ok:
             print(f"  ⚠️ 播放不可用：{speaker.err}")
@@ -2836,13 +2879,14 @@ async def main_async(args) -> int:
     client = OrchestratorReplayClient(
         url, clock, aec_mode=args.aec_mode,
         save_tts_dir=args.save_tts, verbose=args.verbose,
-        speaker=speaker if play_tts else None, face_log_every=args.face_log_every,
+        speaker=speaker if (play_tts or play_aec) else None, face_log_every=args.face_log_every,
         asr_params=asr_params, system_prompt=args.system_prompt,
         agent_grpc=args.agent_grpc,
         ic_enabled=(False if args.no_ic else None),
         perception_mode=args.perception_mode,
         terminal_kind=args.terminal_kind,
-        record_raw=args.record_raw)
+        record_raw=args.record_raw,
+        play_aec=play_aec)
     if asr_params:
         print(f"  ASR 参数覆盖：{asr_params}")
     if args.system_prompt:
@@ -2875,7 +2919,7 @@ async def main_async(args) -> int:
         window = FaceWindow(args.video, args.save_video, args.face_fps,
                             show=want_show, overlay=ovl, crf=args.video_crf,
                             preset=args.video_preset,
-                            play_audio=not args.no_source_audio,
+                            play_audio=not args.no_source_audio and not play_aec,
                             mux_audio=not args.no_source_audio,
                             play_speed=args.replay_speed, status=status,
                             disp_scale=args.disp_scale,
@@ -3036,6 +3080,10 @@ def build_parser() -> argparse.ArgumentParser:
                    action="store_false", help="不放输入音频")
     p.add_argument("--mute", dest="play_all", action="store_false",
                    default=True, help="静音（等价于 --no-play-tts --no-play-audio）")
+    p.add_argument("--play-aec", dest="play_aec", action="store_true",
+                   default=False,
+                   help="播放服务端 AEC 后的音频（需 mic+回采 输入，"
+                        "--aec-mode=service）。替代原片里带旧播报回声的 mic")
     p.add_argument("--audio-device", default=None,
                    help="播放设备名/编号（sounddevice 的 device 参数）")
     p.add_argument("--face-log-every", type=int, default=5,

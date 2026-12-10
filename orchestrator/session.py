@@ -103,6 +103,13 @@ class OrchestratorSession:
         # UI 显示消息队列（纯展示，满则丢；不影响控制流正确性）
         self._display_q: asyncio.Queue = asyncio.Queue(maxsize=128)
 
+        # AEC 监听（调试/回放用）：客户端显式请求后，把 AEC 输出按块回传。
+        # 有界、满则丢 —— 绝不能因为调试监听拖慢 ASR 扇出。
+        self._aec_monitor = False
+        self._aec_monitor_q: asyncio.Queue = asyncio.Queue(maxsize=64)
+        self._aec_monitor_seq = 0
+        self._aec_monitor_dropped = 0
+
         # 人脸信号队列（人脸线程 → asyncio，解耦同步回调）
         self._face_q: asyncio.Queue = asyncio.Queue(maxsize=256)
 
@@ -1407,6 +1414,17 @@ class OrchestratorSession:
             self._raw_wanted = True
             logger.info("[%s] 客户端请求录制 —— 转储已开（前缀 %s）",
                         self.session_id, self._dump_path)
+
+    def enable_aec_monitor(self, on: bool) -> None:
+        """客户端在 `session.start` 里带 `aec_monitor=true` 时开监听。
+
+        每块 AEC 输出（10Hz/100ms）以 ``aec.monitor`` 回传，供回放工具
+        播放"ASR 实际听到的音频"。**只影响调试回路**：ASR/Omni 仍走原
+        路径；队列满直接丢块，不会反压音频扇出。
+        """
+        self._aec_monitor = bool(on)
+        if on:
+            logger.info("[%s] 客户端请求 AEC 监听 —— 回传 AEC 输出", self.session_id)
 
     def _finish_raw_record(self) -> None:
         """收尾：停写线程 → 合成单文件。**失败不影响会话收尾。**"""
@@ -3191,6 +3209,31 @@ class OrchestratorSession:
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("发送 UI 消息失败: %s", exc)
 
+    async def run_aec_monitor(self) -> None:
+        """把 AEC 输出按块回传给客户端（仅供调试/回放监听）。"""
+        import base64 as _b64
+        from .protocol import AecMonitor
+
+        while not self.closed:
+            try:
+                seg = await asyncio.wait_for(
+                    self._aec_monitor_q.get(), timeout=0.5)
+            except asyncio.TimeoutError:
+                continue
+            if self.send_to_client is None:
+                continue
+            pcm = np.clip(seg * 32767.0, -32768, 32767).astype("<i2")
+            self._aec_monitor_seq += 1
+            try:
+                await self.send_to_client(AecMonitor(
+                    audio_b64=_b64.b64encode(pcm.tobytes()).decode("ascii"),
+                    seq=self._aec_monitor_seq,
+                    sample_rate=int(SR),
+                ))
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("发送 AEC 监听失败: %s: %s",
+                             type(exc).__name__, exc)
+
     async def run_fanout(self) -> None:
         """把 AEC 输出扇出给 ASR 与 OmniLLM。
 
@@ -3203,6 +3246,12 @@ class OrchestratorSession:
                 continue
             if self.speaker is not None:
                 self.speaker.push_audio(seg)
+            if self._aec_monitor:
+                try:
+                    self._aec_monitor_q.put_nowait(
+                        np.array(seg, dtype=np.float32, copy=True))
+                except asyncio.QueueFull:
+                    self._aec_monitor_dropped += 1
             if self.asr is not None:
                 # 唇动门控只作用于 ASR 上行：主说话人没在说时送静音，
                 # 音频时钟与采样数严格守恒（见 asr/lip_gate.py）。
