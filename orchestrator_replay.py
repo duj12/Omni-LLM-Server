@@ -1237,52 +1237,9 @@ class StatusOverlay:
                 self.ovl._text(img, ln, (pad, y + lh - 6), col)
                 y += lh
 
-        # ---- 右上角：状态栏 ----
-        # ⚠️ 锚点 / ERLE / ferend 这三项（回声对齐诊断）已按需求**注释掉** ——
-        #    要复看时把下面三行取消注释、并恢复 `st` 里的对应项即可。
-        st = [f"AEC {self.aec_mode}",
-              f"D {self.delay_ms:.0f}ms",
-              # f"锚点 {self.anchor}",
-              ]
-        # if self.erle is not None:
-        #     st.append(f"ERLE {self.erle:.1f}dB")
-        # st.append(f"ferend {self.ref_ratio*100:.0f}%")
-        # ⚠️ 看**播放进度**不看到没到 tts.end —— 后者只表示音频送完了
-        #    （见 tts_remaining_s 的说明），用它会在开播两秒后就显示"空闲"
-        if self.tts_remaining_s > 0.05:
-            st.append(f"TTS 播报中 {self.tts_remaining_s:.0f}s")
-        elif self.tts_playing:
-            st.append("TTS 连接中")       # 已 start、音频还没到
-        else:
-            st.append("TTS 空闲")
-        # ASR 五个状态量里的四个档位（transcript 就是下面那行字幕）
-        s = self.asr_state
-        # 窄视频（366 宽）放不下这一长行，直接不画，避免截断成半句
-        if s and W >= 700:
-            st.append("说{} 抢{} 信{} 完{}".format(
-                s.get("user_speaking_confidence", "-"),
-                s.get("barge_in_confidence", "-"),
-                s.get("asr_confidence", "-"),
-                s.get("turn_complete_confidence", "-"),
-            ))
-        bw = int(round(210 * k))
-        self._bar(img, pad, lh * len(st) + pad, 0.5)
-        for i, ln in enumerate(st):
-            col = (140, 255, 180)
-            # 锚点不是 ack 时变色告警 —— 已随锚点项一起注释掉
-            # if ln.startswith("锚点") and self.anchor != "ack":
-            #     col = (120, 120, 255)
-            self.ovl._text(img, ln, (W - bw + pad, pad + lh * i + lh - 6), col)
-
-        # ---- 左上角：TTS 播报记录（追加语义）----
-        # 窄画面（366 宽）放不下右侧状态栏 + 左侧播报两栏，播报面板省略。
-        if self.tts_lines and W >= 700:
-            self._bar(img, pad, lh * len(self.tts_lines) + pad, 0.45)
-            avail = max(60, W - bw - 3 * pad)
-            for i, ln in enumerate(self.tts_lines):
-                show = self._fit("播 ", ln, avail)
-                self.ovl._text(img, "播 " + show,
-                               (pad, pad + lh * i + lh - 6), (170, 235, 255))
+        # 状态栏（AEC/D/TTS）与回复文本按需求不再绘制；
+        # 画面只保留人脸框/身份、声纹分段和 ASR 字幕。
+        # 相关状态仍在 client/StatusOverlay 里维护，需要时可恢复。
 
     def _fit(self, prefix: str, text: str, max_w: int) -> str:
         """按实际字宽截断，保证一行不超出画面（中文按 Pillow 度量）。"""
