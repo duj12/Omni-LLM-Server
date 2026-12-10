@@ -1081,16 +1081,15 @@ class StatusOverlay:
     _DIM = 0.35
 
     def __init__(self, overlay: "FaceOverlay", max_tts_lines: int = 3,
-                 scale: float = 1.0) -> None:
+                 scale: float = 1.0, max_segments: int = 4) -> None:
         self.ovl = overlay
         self.max_tts_lines = max(1, max_tts_lines)
+        self.max_segments = max(1, max_segments)
         self.scale = scale
         # ASR 是替换语义 —— 只留当前这一条
         self.asr_text = ""
         self.asr_partial = False
-        # ASR 的五个状态量快照（说/抢/信/完），见 asr/client.py 的 AsrState
-        self.asr_state: dict = {}
-        #: 最近的 ASR 段 + 声纹结果（每段一行，最多 4 行）
+        #: 最近的 ASR 段 + 声纹结果（每段一行，最多 ``max_segments`` 行）
         #: 每项：{idx, text, sid, score, new, prov, dur}
         self.segments: List[dict] = []
         # TTS 是追加语义 —— 保留最近的几条
@@ -1114,18 +1113,17 @@ class StatusOverlay:
 
     # ------------------------------------------------------------------ #
 
-    def set_asr(self, text: str, partial: bool, state: dict = None) -> None:
-        """替换语义：流式刷新同一行。``state`` 是服务端归纳的五个状态量。"""
+    def set_asr(self, text: str, partial: bool) -> None:
+        """替换语义：流式刷新同一行。"""
         self.asr_text = text or ""
         self.asr_partial = partial
-        self.asr_state = state or {}
 
     def add_segment(self, index: Optional[int], text: str) -> None:
         """记录一条 ASR final（声纹结果稍后异步回填）。"""
         if not text:
             return
         self.segments.append({"idx": index, "text": text})
-        del self.segments[:-4]
+        del self.segments[:-self.max_segments]
 
     def set_speaker(self, index: Optional[int], text: str, *,
                     sid: Optional[str], score: Optional[float],
@@ -1144,7 +1142,7 @@ class StatusOverlay:
         if target is None:
             target = {"idx": index, "text": text}
             self.segments.append(target)
-            del self.segments[:-4]
+            del self.segments[:-self.max_segments]
         target.update(sid=sid, score=score, new=is_new,
                       prov=provisional, dur=dur)
 
@@ -1201,7 +1199,7 @@ class StatusOverlay:
         asr_lines = (self._wrap(asr, 42 if W < 1000 else 62)[-2:]
                      if asr else [])
         seg_lines = []
-        for seg in self.segments[-4:]:
+        for seg in self.segments[-self.max_segments:]:
             sid = seg.get("sid")
             tag = sid or "未识别"
             if seg.get("new"):
@@ -1490,44 +1488,6 @@ def _print_effective_params(client, asr_params: dict,
     elif d.get("system_prompt"):
         sp = d["system_prompt"]
         print(f"    system_prompt{'':<20} = {sp[:40]}…（{len(sp)} 字，服务端默认）")
-
-
-def _fmt_asr_state(state: dict) -> str:
-    """把 ASR 消息里的 ``state`` 排成一行短标签（控制台/日志用）。
-
-    四个档位量（``transcript`` 就是那行字幕本身，不重复显示）：
-
-      说 = user_speaking_confidence   用户正在出声的把握
-      抢 = barge_in_confidence        抢话轮的把握（按本轮已识别字数爬档）
-      信 = asr_confidence             本轮转写置信度
-      完 = turn_complete_confidence   本轮已说完的把握
-    """
-    if not state:
-        return ""
-    line = "[说{} 抢{} 信{} 完{}]".format(
-        state.get("user_speaking_confidence", "-"),
-        state.get("barge_in_confidence", "-"),
-        state.get("asr_confidence", "-"),
-        state.get("turn_complete_confidence", "-"),
-    )
-    # 感知字段只在 2pass-offline 那一拍有值（其余消息是 null），有才拼。
-    perc = [
-        ("语", state.get("language")),
-        ("情", state.get("emotion")),
-        ("事", state.get("speech_event")),
-        ("SNR", state.get("snr_db")),
-    ]
-    bits = [f"{k}{v}" for k, v in perc if v not in (None, "")]
-    ov = state.get("overlap") or {}
-    if ov and ov.get("detected") is not None:
-        bits.append(f"交叠{'Y' if ov.get('detected') else 'N'}"
-                    f"({ov.get('prob', 0):.2f})")
-    nz = state.get("noise") or {}
-    if nz.get("floor_dbfs") is not None:
-        bits.append(f"噪底{nz['floor_dbfs']:.0f}dB")
-    if bits:
-        line += "[" + " ".join(bits) + "]"
-    return line
 
 
 _IC_STATE_BLOCKS = (
@@ -1993,24 +1953,22 @@ class OrchestratorReplayClient:
 
         elif t == "asr":
             txt = m.get("text", "")
-            state = m.get("state") or {}
             # 会话采样轴毫秒（0 = 首块音频）—— 与 face/ASR/音频转储同一根轴
             tms = m.get("t_ms")
-            tag = _fmt_asr_state(state)
             if m.get("phase") == "partial":
                 self.asr_partials += 1
                 # 替换语义：流式刷新同一行（与网页 `$('asrline')` 一致）
                 if self.status is not None:
-                    self.status.set_asr(txt, True, state)
+                    self.status.set_asr(txt, True)
                 if self.verbose:
-                    print(f"\r  [{tms}ms ASR] {txt[:60]} {tag}",
+                    print(f"\r  [{tms}ms ASR] {txt[:60]}",
                           end="", flush=True)
             else:
                 self.asr_finals.append(txt)
                 self.last_asr_final_at = time.monotonic()
                 has_spk = "speaker_score" in m
                 if self.status is not None:
-                    self.status.set_asr(txt, False, state)
+                    self.status.set_asr(txt, False)
                     if has_spk:
                         sid = m.get("speaker_id")
                         score = m.get("speaker_score")
@@ -2022,7 +1980,7 @@ class OrchestratorReplayClient:
                             is_new=is_new, provisional=prov, dur=dur)
                     else:
                         self.status.add_segment(m.get("asr_index"), txt)
-                print(f"\n  [{tms}ms ASR final] {txt} {tag}")
+                print(f"\n  [{tms}ms ASR final] {txt}")
                 if has_spk:
                     sid = m.get("speaker_id") or "未识别"
                     flag = (" 新" if m.get("speaker_new")
@@ -2443,7 +2401,9 @@ async def run_replay(client: OrchestratorReplayClient, audio: np.ndarray,
     barge_at = {float(s) for s in args.bargein_at.split(",") if s.strip()}
     speed = max(args.replay_speed, 0.01)
 
-    face_dt = 1.0 / max(args.face_fps, 0.1) if face_frames else 0.0
+    # ⚠️ 帧节奏与「发不发人脸帧」解耦：voice_only 不给人脸服务发帧，但
+    #    录制/叠加层仍需要按视频帧率出帧（否则只有收尾那十几帧）。
+    face_dt = 1.0 / max(args.face_fps, 0.1)
     omni_dt = 1.0 / max(args.omni_fps, 0.1) if omni_frames else 0.0
 
     print(f"\n=== 回放 {os.path.basename(args.audio or args.video)} ===")
@@ -2538,8 +2498,12 @@ async def run_replay(client: OrchestratorReplayClient, audio: np.ndarray,
                 idx += 1
 
             # ── 人脸：25fps（约 40ms 一帧）──
-            while face_frames and fi * face_dt <= now_v:
-                await client.send_video_face(face_frames[fi % len(face_frames)])
+            # voice_only 没有 face_frames，但 window 仍要靠这里的节拍出帧。
+            while ((face_frames or window is not None)
+                   and fi * face_dt <= now_v):
+                if face_frames:
+                    await client.send_video_face(
+                        face_frames[fi % len(face_frames)])
                 if window is not None:
                     # 带上**发这一帧时**最新的人脸状态；交给后台线程去
                     # 解码/绘制/编码，主循环只做一次非阻塞入队
@@ -2984,7 +2948,8 @@ async def main_async(args) -> int:
             print("  人脸标签：ASCII 回退（缺 Pillow 或中文字体；"
                   "pip install pillow 可显示中文）")
         # 字幕/状态栏（只在开窗时画 —— 见 StatusOverlay 的说明）
-        status = StatusOverlay(ovl, scale=args.overlay_scale)
+        status = StatusOverlay(ovl, scale=args.overlay_scale,
+                               max_segments=args.overlay_segments)
         client.status = status
         window = FaceWindow(args.video, args.save_video, args.face_fps,
                             show=want_show, overlay=ovl, crf=args.video_crf,
@@ -3190,6 +3155,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="强制用 ASCII 标签（cv2.putText 画不了中文）")
     p.add_argument("--overlay-font", default="",
                    help="指定中文 TTF/TTC 字体路径（默认自动探测）")
+    p.add_argument("--overlay-segments", type=int, default=4,
+                   help="底部声纹面板保留最近几条 ASR 段（默认 4，"
+                        "纯语音演示可调大到 8）")
     # 默认打开 —— 这个工具的价值在于看协议/时序，静默跑没意义。
     # 要安静输出用 --no-verbose。
     p.add_argument("--verbose", dest="verbose", action="store_true",
