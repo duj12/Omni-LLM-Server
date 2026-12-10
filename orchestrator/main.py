@@ -659,11 +659,20 @@ def _preflight_remote_face(cfg: Settings) -> bool:
         contract = body.get("speaking_contract")
         fmt = body.get("input_audio_format")
         if contract != "joint-v1" or fmt != "wav_16k_int16":
-            logger.error(
-                "人脸 wav 模式预检失败：%s 的 speaking_contract=%r、"
-                "input_audio_format=%r（要求 joint-v1 / wav_16k_int16）"
-                "—— 该地址很可能不是 8773，唇动会退化",
-                cfg.face_service_url, contract, fmt)
+            if body.get("protocol_version") == "robot-multi-v2":
+                # 8775 robot-multi-asd：/health 不带 speaking_contract，但
+                # /face/detect 同样收 wav_base64/wav_timestamp_us 并回 speaking。
+                logger.info(
+                    "人脸 wav 门控 = 开：%s 是 robot-multi-v2（%s，最多 %s 张脸），"
+                    "每次 detect 带 AEC 单声道 WAV",
+                    cfg.face_service_url, body.get("model"),
+                    body.get("max_faces"))
+            else:
+                logger.error(
+                    "人脸 wav 模式预检失败：%s 的 speaking_contract=%r、"
+                    "input_audio_format=%r（要求 joint-v1 / wav_16k_int16）"
+                    "—— 该地址很可能不是 8773，唇动会退化",
+                    cfg.face_service_url, contract, fmt)
         else:
             logger.info("人脸 wav 门控 = 开：每次 detect 带「上次发送后累积的」"
                         "AEC 单声道 WAV（≤1s，随帧携带；8773 CAST-ASD，%s）",

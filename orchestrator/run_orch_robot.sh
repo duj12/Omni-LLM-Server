@@ -66,7 +66,40 @@ export ORCH_FACE_SERVICE_TIMEOUT_S="${ORCH_FACE_SERVICE_TIMEOUT_S:-2.0}"
 # 8PCM 门控（8768 专属）：8767/8775 只看图片帧，发过去会被忽略或报错。
 #   8767 = 只看图片帧；8768 = 图片 + 连续 8 声道 PCM 门控；8775 = robot-multi-v2。
 export ORCH_FACE_PCM8="${ORCH_FACE_PCM8:-0}"
+# 8775（robot-multi-v2）的 /face/detect **必须带 wav_base64**，否则 422。
+# 用的就是 AEC 之后的单声道（回声已消，TTS 不会误触发唇动）。
+export ORCH_FACE_AUDIO="${ORCH_FACE_AUDIO:-wav}"
+export ORCH_FACE_AUDIO_FALLBACK="${ORCH_FACE_AUDIO_FALLBACK:-silence}"
+export ORCH_FACE_MAX_INFLIGHT="${ORCH_FACE_MAX_INFLIGHT:-4}"
 export G1_FACE_DEBUG="${G1_FACE_DEBUG:-0}"
+
+# ---- 唇动门控：直接用人脸 speaking 状态做 ASR 上行 Gate ----------------
+# 与 AGV 的 Lip-Gate 实验实例（8105）一致：只做音频门控，不做切分/事件确认。
+# 主说话人没在说 ⇒ 送 ASR 的音频换成静音，背景人声根本进不了 ASR。
+export ORCH_ASR_LIP_GATE="${ORCH_ASR_LIP_GATE:-apply}"
+export ORCH_ASR_LIP_HOLD_MS="${ORCH_ASR_LIP_HOLD_MS:-0}"
+export ORCH_ASR_LIP_PREROLL_MS="${ORCH_ASR_LIP_PREROLL_MS:-1000}"
+export ORCH_ASR_LIP_STALE_MS="${ORCH_ASR_LIP_STALE_MS:-1500}"
+# 切分与事件确认都关掉：本实例只用 gate（参数保留便于回滚对比）。
+export ORCH_LIP_CUT="${ORCH_LIP_CUT:-off}"
+export ORCH_LIP_CUT_ARM_MS="${ORCH_LIP_CUT_ARM_MS:-240}"
+export ORCH_LIP_CUT_SILENCE_MS="${ORCH_LIP_CUT_SILENCE_MS:-300}"
+export ORCH_LIP_CUT_COOLDOWN_MS="${ORCH_LIP_CUT_COOLDOWN_MS:-800}"
+export ORCH_LIP_CUT_POST_FINAL_MS="${ORCH_LIP_CUT_POST_FINAL_MS:-800}"
+export ORCH_LIP_CONFIRM="${ORCH_LIP_CONFIRM:-off}"
+export ORCH_LIP_CONFIRM_HOLD_MS="${ORCH_LIP_CONFIRM_HOLD_MS:-800}"
+export ORCH_LIP_CONFIRM_FINAL_HOLD_MS="${ORCH_LIP_CONFIRM_FINAL_HOLD_MS:-300}"
+export ORCH_LIP_CONFIRM_GRACE_MS="${ORCH_LIP_CONFIRM_GRACE_MS:-600}"
+export ORCH_LIP_CONFIRM_TAIL_MS="${ORCH_LIP_CONFIRM_TAIL_MS:-1500}"
+export ORCH_LIP_CONFIRM_STALE_MS="${ORCH_LIP_CONFIRM_STALE_MS:-1500}"
+export ORCH_LIP_CONFIRM_LIP_TAIL_MS="${ORCH_LIP_CONFIRM_LIP_TAIL_MS:-300}"
+export ORCH_LIP_CONFIRM_SHORT_MS="${ORCH_LIP_CONFIRM_SHORT_MS:-1200}"
+export ORCH_LIP_CONFIRM_SHORT_GRACE_MS="${ORCH_LIP_CONFIRM_SHORT_GRACE_MS:-2500}"
+export ORCH_LIP_CONFIRM_SHORT_LEVEL="${ORCH_LIP_CONFIRM_SHORT_LEVEL:-0}"
+export ORCH_LIP_CONFIRM_LEVEL_TOL_DB="${ORCH_LIP_CONFIRM_LEVEL_TOL_DB:-6.0}"
+export ORCH_LIP_CONFIRM_COLD_DBFS="${ORCH_LIP_CONFIRM_COLD_DBFS:--45.0}"
+export ORCH_LIP_CONFIRM_FLOOR_MARGIN_DB="${ORCH_LIP_CONFIRM_FLOOR_MARGIN_DB:-10.0}"
+export ORCH_LIP_CONFIRM_PROFILE_N="${ORCH_LIP_CONFIRM_PROFILE_N:-5}"
 
 # ---- 声纹身份（宿主侧旁路；本脚本默认开）----
 export ORCH_SPEAKER_VERIFY="${ORCH_SPEAKER_VERIFY:-1}"
@@ -165,7 +198,10 @@ echo "106 机器人编排：IC = 进程内 vendor/interactioncore（每会话一
 echo "  端口            = $PORT" >&2
 echo "  Agent gRPC      = $ORCH_AGENT_GRPC（每会话独立 Interact）" >&2
 echo "  Omni            = $ORCH_OMNI_URL" >&2
-echo "  人脸            = ${ORCH_FACE_SERVICE_URL:-本地 .so（仅单会话）}（8PCM = $ORCH_FACE_PCM8）" >&2
+echo "  人脸            = ${ORCH_FACE_SERVICE_URL:-本地 .so（仅单会话）}（音频 = $ORCH_FACE_AUDIO，8PCM = $ORCH_FACE_PCM8）" >&2
+echo "  唇动切分        = $ORCH_LIP_CUT（武装 ${ORCH_LIP_CUT_ARM_MS}ms / 静音 ${ORCH_LIP_CUT_SILENCE_MS}ms）" >&2
+echo "  唇动门控(ASR)   = $ORCH_ASR_LIP_GATE（前导 ${ORCH_ASR_LIP_PREROLL_MS}ms）" >&2
+echo "  事件唇动确认    = $ORCH_LIP_CONFIRM（起点前 ${ORCH_LIP_CONFIRM_HOLD_MS}ms / 段末前 ${ORCH_LIP_CONFIRM_FINAL_HOLD_MS}ms / 过期 ${ORCH_LIP_CONFIRM_STALE_MS}ms）" >&2
 echo "  声纹身份        = $ORCH_SPEAKER_VERIFY（threshold=$ORCH_SPEAKER_THRESHOLD provisional=$ORCH_SPEAKER_PROVISIONAL enroll_min=${ORCH_SPEAKER_ENROLL_MIN_S}s registry=${ORCH_SPEAKER_REGISTRY:-会话内}）" >&2
 echo "  python          = $PY" >&2
 echo "  音视频转储      = $ORCH_DUMP_AUDIO" >&2
