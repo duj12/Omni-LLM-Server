@@ -93,6 +93,13 @@ export ORCH_LIP_CUT_SWITCH_MS="${ORCH_LIP_CUT_SWITCH_MS:-0}"
 # 切分补偿（扣住最近 N ms 不发）：**默认关**，会显著增加 ASR 延迟。
 # 逐脸换人 + 唇动门控 preroll 已经能把切点放进停顿缝，正常不需要。
 export ORCH_LIP_CUT_LOOKAHEAD_MS="${ORCH_LIP_CUT_LOOKAHEAD_MS:-0}"
+# **换人判定窗口**：闭嘴后重新开口，先压住 preroll 音频，用人脸+声纹
+# 判「换没换人」：换人 → 先切（切点=门关位置）再发，缓存进新段；
+# 同一人/超时 → 不切、直接接上。0=关（老行为）。代价：停顿后重新
+# 开口的结果最多晚这个时长；连续说话不受影响。
+export ORCH_LIP_HOLD_DECIDE_MS="${ORCH_LIP_HOLD_DECIDE_MS:-800}"
+# 人脸投票持续确认：8775 换人瞬间 primary 每 40~80ms 来回跳。
+export ORCH_LIP_HOLD_FACE_CONFIRM_MS="${ORCH_LIP_HOLD_FACE_CONFIRM_MS:-160}"
 export ORCH_LIP_CONFIRM="${ORCH_LIP_CONFIRM:-off}"
 export ORCH_LIP_CONFIRM_HOLD_MS="${ORCH_LIP_CONFIRM_HOLD_MS:-800}"
 export ORCH_LIP_CONFIRM_FINAL_HOLD_MS="${ORCH_LIP_CONFIRM_FINAL_HOLD_MS:-300}"
@@ -220,7 +227,7 @@ echo "  端口            = $PORT" >&2
 echo "  Agent gRPC      = $ORCH_AGENT_GRPC（每会话独立 Interact）" >&2
 echo "  Omni            = $ORCH_OMNI_URL" >&2
 echo "  人脸            = ${ORCH_FACE_SERVICE_URL:-本地 .so（仅单会话）}（音频 = $ORCH_FACE_AUDIO，8PCM = $ORCH_FACE_PCM8）" >&2
-echo "  唇动切分        = $ORCH_LIP_CUT（武装 ${ORCH_LIP_CUT_ARM_MS}ms / 静音 ${ORCH_LIP_CUT_SILENCE_MS}ms / 换人=逐脸 speaking / 前瞻 ${ORCH_LIP_CUT_LOOKAHEAD_MS}ms）" >&2
+echo "  唇动切分        = $ORCH_LIP_CUT（武装 ${ORCH_LIP_CUT_ARM_MS}ms / 静音 ${ORCH_LIP_CUT_SILENCE_MS}ms / 换人判定 ${ORCH_LIP_HOLD_DECIDE_MS}ms：人脸+声纹 / 前瞻 ${ORCH_LIP_CUT_LOOKAHEAD_MS}ms）" >&2
 echo "  声纹切分        = $ORCH_SPEAKER_CUT（win ${ORCH_SPEAKER_CUT_WIN_MS}ms hop ${ORCH_SPEAKER_CUT_HOP_MS}ms thr ${ORCH_SPEAKER_CUT_THRESHOLD}）" >&2
 echo "  唇动门控(ASR)   = $ORCH_ASR_LIP_GATE（前导 ${ORCH_ASR_LIP_PREROLL_MS}ms）" >&2
 echo "  事件唇动确认    = $ORCH_LIP_CONFIRM（起点前 ${ORCH_LIP_CONFIRM_HOLD_MS}ms / 段末前 ${ORCH_LIP_CONFIRM_FINAL_HOLD_MS}ms / 过期 ${ORCH_LIP_CONFIRM_STALE_MS}ms）" >&2

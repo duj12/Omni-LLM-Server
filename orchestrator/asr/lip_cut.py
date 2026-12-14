@@ -241,8 +241,13 @@ class SpeakingFaceTracker:
       · A 恢复说话（同一 track）→ ``None``（抖动/停顿不切）；
       · A 还在说、B 也开始说（交叠）→ ``None``；
       · A 不说了、B 在说 → 返回 B；
-      · 给了 ``primary`` 且它正在说话时只认 primary —— 旁听者在 A 停顿时
-        插话不会触发切分（唇动门控本来就会把他置零）。
+      · ``primary`` 可用时只认它；**primary 过期/缺失但只有一张脸在说**
+        时也按这张脸切 —— 8775 的 ``primary_track_id`` 比 ``speaking``
+        晚 0.2s 左右，等它会错过唇动门控的 preroll 窗口。
+      · 多张脸同时在说且 primary 不可用 → 不猜（``None``）。
+
+    ⚠️ 调用方只在**顶层 ``speaking=true``** 的帧喂 ``speaking_tracks``：
+    旁听者说话时顶层是 false，否则会被当成换人。
     """
 
     def __init__(self) -> None:
@@ -253,16 +258,70 @@ class SpeakingFaceTracker:
         if not tracks:
             return None
         prim = None if primary in (None, "", -1) else str(primary)
-        if prim is not None and prim not in tracks:
-            # primary 不在「正在说话」集合里：要么服务端快照过期，要么
-            # 说话的是旁听者 —— 都不能当作换人证据，保持上一次判定。
+        if prim is not None and prim in tracks:
+            cand = prim
+        elif len(tracks) == 1:
+            cand = tracks[0]
+        else:
+            # 多张脸同时在说且 primary 不可用：无法判断谁是主说话人。
             return None
-        cand = prim if prim is not None else tracks[0]
         prev = self.last
+        if prev is not None and prev in tracks:
+            # 交叠：两只脸都被标成在说（换人瞬间 8775 常见）。保持旧
+            # 说话人，别让并发的另一张脸把基线改写掉。
+            return None
         self.last = cand
-        if prev is None or prev == cand or prev in tracks:
+        if prev is None or prev == cand:
             return None
         return cand
 
     def reset(self) -> None:
         self.last = None
+
+
+class FaceSwitchVerdict:
+    """判定窗口内的人脸投票：候选脸持续 ``confirm_ms`` 才判「换人」。
+
+    8775 在换人瞬间会把两只脸同时标成 speaking，``primary`` 也会每
+    40~80ms 来回跳。所以不能一帧就信：候选必须**连续**是同一张新脸
+    （且上一张说话的脸已经不在说话集合里）超过 ``confirm_ms``。
+    """
+
+    def __init__(self, confirm_ms: int = 160, sr: int = SR) -> None:
+        self._confirm = max(0, int(confirm_ms)) * sr // 1000
+        self._cand: Optional[str] = None
+        self._t0: Optional[int] = None
+
+    def reset(self) -> None:
+        self._cand = None
+        self._t0 = None
+
+    def update(self, t: int, speaking_tracks, primary,
+               prev_speaker: Optional[str]) -> Optional[str]:
+        tracks = [str(x) for x in speaking_tracks if x not in (None, "")]
+        if not tracks:
+            self._cand = None
+            self._t0 = None
+            return None
+        prim = None if primary in (None, "", -1) else str(primary)
+        if prim is not None and prim in tracks:
+            cand = prim
+        elif len(tracks) == 1:
+            cand = tracks[0]
+        else:
+            self._cand = None
+            self._t0 = None
+            return None
+        if prev_speaker is None or cand == prev_speaker:
+            self._cand = None
+            self._t0 = None
+            return None
+        if cand != self._cand:
+            self._cand = cand
+            self._t0 = int(t)
+            if self._confirm <= 0:
+                return cand
+            return None
+        if self._t0 is not None and int(t) - self._t0 >= self._confirm:
+            return cand
+        return None

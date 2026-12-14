@@ -320,10 +320,12 @@ def test_face_switch() -> None:
     check(t.update(["A", "B"], "A") is None, "A 还在说（交叠）不切")
     check(t.update(["B"], "B") == "B", "A 不说了、B 在说 → 换人")
     check(t.update(["B"], "B") is None, "同一张 B 后续帧不重复切")
-    check(t.update(["C"], "A") is None,
-          "primary=A 没在说时，旁听者 C 不触发")
-    check(t.update(["C"], None) == "C",
-          "无 primary 信息（旧协议）时按新脸切")
+    check(t.update(["C"], "A") == "C",
+          "primary 过期（还没翻）但只有一张脸在说 → 照样切")
+    check(t.update(["C", "D"], "A") is None,
+          "多张脸在说且 primary 不可用 → 不猜")
+    check(t.update(["C"], None) is None,
+          "同一张 C 后续帧不重复切")
 
 
 def main() -> None:

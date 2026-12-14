@@ -111,6 +111,16 @@ class SpeakerChangeGate:
         self.pending = False
         self._recent = []
 
+    def begin_decision(self) -> None:
+        """进入换人判定窗口：清 pending/冷却，但**保留段内参考**。
+
+        闭门期间旁听者可能已经触发过一次（被上层忽略）；开门后要能
+        立刻重新开始判断，不能被 pending/冷却挡住。
+        """
+        self.pending = False
+        self._recent = []
+        self._last_fire = None
+
 
 class VoiceChangeDetector:
     """滑动窗声纹换人检测（一个会话一个后台线程）。"""
@@ -142,6 +152,9 @@ class VoiceChangeDetector:
         #: 0.3~0.4，导致换人检测被拖慢（2026-12-14 实测）。
         self._ref: Optional[np.ndarray] = None
         self._ref_since: Optional[int] = None
+        #: 只做判定窗口的投票（不直接切句）。此时触发后**保留参考**，
+        #: 由上层决定切/不切。
+        self.verdict_only = False
         self.ring = RingBuffer(max(3.0, self.window_ms / 1000.0 * 2))
         self._stop = threading.Event()
         self._thread = threading.Thread(
@@ -179,6 +192,14 @@ class VoiceChangeDetector:
         self.gate.resume()
         self._ref = None
         self._ref_since = self.ring.end
+
+    def begin_decision(self) -> None:
+        """进入换人判定窗口：保留本段参考，只清 pending/冷却。"""
+        self.gate.begin_decision()
+
+    def clear_pending(self) -> None:
+        """判定窗口外触发了一次（被上层忽略）：清 pending，保留参考。"""
+        self.gate.resume()
 
     def close(self) -> None:
         self._stop.set()
@@ -234,7 +255,12 @@ class VoiceChangeDetector:
         logger.debug("[%s] 声纹切分 sim t=%.2fs rms=%.1f sim=%.3f",
                      self.session_id, end / SR, rms, sim)
         if self.gate.observe(end, sim, rms):
-            self.fired()
+            if self.verdict_only:
+                # 只投票：置 pending/冷却，但保留参考（上层可能判「同一
+                # 人」后还要继续观察）。
+                self.gate.fired(self.ring.end)
+            else:
+                self.fired()
             logger.info(
                 "[%s] 声纹切分：t=%.2fs sim=%.3f（阈值 %.2f）",
                 self.session_id, end / SR, sim, self.gate.threshold)

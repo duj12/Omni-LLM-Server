@@ -62,6 +62,7 @@ class LipAsrGate:
 
     def __init__(self, mode: str = "apply", hold_ms: int = 1000,
                  preroll_ms: int = 600, stale_ms: int = 1500,
+                 decide_ms: int = 0,
                  log_interval_s: float = 10.0,
                  clock: Callable[[], float] | None = None) -> None:
         mode = (mode or "off").strip().lower()
@@ -75,6 +76,11 @@ class LipAsrGate:
         self._preroll_samples = max(0, int(preroll_ms)) * SR // 1000
         self._stale_s = max(0.2, int(stale_ms) / 1000.0)
         self._log_interval_s = max(1.0, float(log_interval_s))
+        #: 换人判定窗口：门从闭到开时先压住 preroll，不立刻 flush；
+        #: 上层在这段时间里用人脸/声纹判「换没换人」，再决定切不切。
+        #: 0 = 保持老行为（开门立刻 flush）。
+        self._decide_s = max(0, int(decide_ms)) / 1000.0
+        self._decision_until: float | None = None
 
         # 人脸观测：``_last_obs_ts`` 记的是**任意**观测（含 valid=False），
         # 用来判断人脸链路是否还活着；``_last_speak_ts`` 只认 valid+speaking。
@@ -103,9 +109,18 @@ class LipAsrGate:
             "real_samples": 0,
             "opens": 0,
             "closes": 0,
+            "decisions": 0,
         }
 
     # ------------------------------------------------------------------ #
+
+    @property
+    def decision_active(self) -> bool:
+        return self._decision_until is not None
+
+    @property
+    def decision_deadline(self) -> float:
+        return self._decision_until or 0.0
 
     def observe(self, valid: bool, speaking: bool) -> None:
         """录一次人脸观测。
@@ -166,6 +181,16 @@ class LipAsrGate:
             self._was_open = is_open
             if is_open:
                 self.stats["opens"] += 1
+                # 闭门期间压着真实音频、现在重新开口：先不 flush，进
+                # 判定窗口。上层用人脸/声纹判「换没换人」，再决定
+                # 先切后发（换人）还是直接发（同一人/超时）。
+                if self._decide_s > 0 and self._pending_n > 0:
+                    self._decision_until = now + self._decide_s
+                    self.stats["decisions"] += 1
+                    logger.info(
+                        "ASR 唇动门控：进入换人判定窗口 %dms"
+                        "（压住 %.2fs 待定）", int(self._decide_s * 1000),
+                        self._pending_n / SR)
             else:
                 self.stats["closes"] += 1
             logger.info("ASR 唇动门控%s → %s（preroll=%dms hold=%dms）",
@@ -186,6 +211,10 @@ class LipAsrGate:
         self._pending.append(seg)
         self._pending_n += seg.size
         out: List[np.ndarray] = []
+        # 判定窗口内：继续压住（包括窗口里又闭门的情况），等上层
+        # 调用 ``flush_pending()`` 决定这些音频发到哪一段。
+        if self._decision_until is not None:
+            return out
         if is_open:
             out.extend(self._pending)
             self.stats["real_samples"] += self._pending_n
@@ -198,6 +227,26 @@ class LipAsrGate:
                 out.append(np.zeros_like(head))
                 self.stats["zero_samples"] += head.size
         self._maybe_log(now, is_open)
+        return out
+
+    def flush_pending(self) -> List[np.ndarray]:
+        """结束判定窗口：按序返回压住的全部真实音频，由上层送 ASR。
+
+        - 判「换人」：上层先发 ``is_speaking=false`` 再调用本方法，这些
+          块就成为**下一段**的开头（它们此前从未发送，不重复、不改时间轴）；
+        - 判「同一人」或窗口超时：上层不切分，直接把块接在当前段后面。
+
+        同时清除判定状态；``samples_sent`` 只在真正 push 时增加，切点
+        仍是门关时的位置。
+        """
+        out = list(self._pending)
+        n = self._pending_n
+        self._pending.clear()
+        self._pending_n = 0
+        self._decision_until = None
+        if out:
+            self.stats["real_samples"] += n
+            self._was_open = True
         return out
 
     # ------------------------------------------------------------------ #

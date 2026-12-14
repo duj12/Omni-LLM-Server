@@ -522,6 +522,19 @@ class Settings:
     #: 不需要扣留。仅在 ``lip_cut``/``speaker_cut`` 为 apply 时生效。
     lip_cut_lookahead_ms: int = field(default_factory=lambda: int(
         os.environ.get("ORCH_LIP_CUT_LOOKAHEAD_MS", "0")))
+    #: **换人判定窗口**（毫秒）：闭嘴后重新开口时先压住 preroll 音频，
+    #: 在这段时间里用人脸/声纹判「换没换人」：
+    #:   换人 → 先 ``is_speaking=false``（切点=门关位置）再 flush，
+    #:          压住的音频成为下一段开头；
+    #:   同一人/超时 → 不切，直接 flush。
+    #: 0 = 关闭（老行为：开门立即 flush）。代价：每次停顿后重新开口，
+    #: ASR 多等最多这个时长；连续说话不受影响。
+    lip_hold_decide_ms: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_LIP_HOLD_DECIDE_MS", "0")))
+    #: 判定窗口内人脸投票的持续确认（毫秒）：8775 换人瞬间 primary 会
+    #: 每 40~80ms 在两张脸之间跳，必须持续这么久才认。
+    lip_hold_face_confirm_ms: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_LIP_HOLD_FACE_CONFIRM_MS", "160")))
     #: **唇动门控**（ASR 上行）：主说话人没在说时，把送 ASR 的音频换成
     #: 静音。与 ``lip_cut`` 的区别：那个只是让 ASR 提前分段，背景人声
     #: 照样被识别；这个让背景人声**根本进不了** ASR。
