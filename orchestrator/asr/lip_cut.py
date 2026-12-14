@@ -82,9 +82,10 @@ class LipCutGate:
 
     def __init__(self, *, arm_ms: int = 240, silence_ms: int = 40,
                  cooldown_s: float = 0.8, post_final_ms: int = 800,
-                 sr: int = SR) -> None:
+                 switch_ms: int = 200, sr: int = SR) -> None:
         self._arm_samples = max(0, int(arm_ms) * sr // 1000)
         self._silence_samples = max(0, int(silence_ms) * sr // 1000)
+        self._switch_samples = max(0, int(switch_ms) * sr // 1000)
         self._cooldown_s = max(0.0, float(cooldown_s))
         self._post_final_s = max(0.0, float(post_final_ms) / 1000.0)
         self._active = False
@@ -92,6 +93,14 @@ class LipCutGate:
         self._speak_t0: Optional[int] = None
         self._silent_t0: Optional[int] = None
         self._last_fire = float("-inf")
+        # ---- 主说话人切换（多脸）----
+        # 同一段里 primary 从 A 换成 B 时，不用等 A 静音够长时间：
+        # B 持续说话 ``switch_ms`` 就直接收尾上一段。key 用
+        # ``primary_track_id``（8775 robot-multi-v2），退化用 track_id。
+        self._cur_key: Optional[str] = None
+        self._switch_t0: Optional[int] = None
+        #: 最近一次返回 True 的原因："silence" / "switch"（日志用）
+        self.last_reason = ""
         # ---- 「刚出一个 final」的归属窗口 ----
         # 用户说完后 CAST-ASD 的 speaking 还会再迟一小段 False；这段 False
         # 属于**刚刚的 final**，不是「下一段也结束了」的证据。
@@ -115,6 +124,8 @@ class LipCutGate:
         self._armed = False
         self._speak_t0 = None
         self._silent_t0 = None
+        self._cur_key = None
+        self._switch_t0 = None
 
     def segment_closed(self) -> None:
         """ASR 段已收尾（``2pass-offline`` / ``is_final``）。"""
@@ -122,6 +133,8 @@ class LipCutGate:
         self._armed = False
         self._speak_t0 = None
         self._silent_t0 = None
+        self._cur_key = None
+        self._switch_t0 = None
 
     def final_seen(self, t1_sample: int, now: Optional[float] = None) -> None:
         """ASR 刚产出一个 final（音频结束于 ``t1_sample``）。
@@ -137,8 +150,10 @@ class LipCutGate:
         self._armed = False
         self._speak_t0 = None
         self._silent_t0 = None
+        self._switch_t0 = None
 
     def step(self, t: int, valid: bool, speaking: bool,
+             speaker_key: Optional[str] = None,
              now: Optional[float] = None) -> bool:
         """喂一帧观测。返回 ``True`` = 现在该切。"""
         now = time.monotonic() if now is None else float(now)
@@ -160,6 +175,23 @@ class LipCutGate:
         t = int(t)
         if speaking:
             self._silent_t0 = None
+            # ---- 主说话人切换：新 key 持续说话 switch_ms → 直接切 ----
+            key = str(speaker_key) if speaker_key not in (None, "") else None
+            if key is not None:
+                if self._cur_key is None:
+                    self._cur_key = key
+                    self._switch_t0 = None
+                elif key != self._cur_key:
+                    if self._switch_samples <= 0:
+                        self._cur_key = key
+                    elif self._switch_t0 is None:
+                        self._switch_t0 = t
+                    elif (self._armed
+                          and t - self._switch_t0 >= self._switch_samples):
+                        self.last_reason = "switch"
+                        return True
+                else:
+                    self._switch_t0 = None
             if self._speak_t0 is None:
                 self._speak_t0 = t
             if (not self._armed
@@ -168,12 +200,18 @@ class LipCutGate:
             return False
         # valid 且不说话
         self._speak_t0 = None
+        self._switch_t0 = None
         if not self._armed:
             return False
         if self._silent_t0 is None:
             self._silent_t0 = t
+            if self._silence_samples <= 0:
+                self.last_reason = "silence"
             return self._silence_samples <= 0
-        return t - self._silent_t0 >= self._silence_samples
+        if t - self._silent_t0 >= self._silence_samples:
+            self.last_reason = "silence"
+            return True
+        return False
 
     def fired(self, now: Optional[float] = None) -> None:
         """已经切了（或 shadow 记了一笔）：进冷却、重新武装。"""
@@ -181,3 +219,50 @@ class LipCutGate:
         self._armed = False
         self._speak_t0 = None
         self._silent_t0 = None
+        self._cur_key = None
+        self._switch_t0 = None
+
+
+class SpeakingFaceTracker:
+    """按**逐脸** ``speaking`` 判断「换人」，与静音时长无关。
+
+    纯时间阈值分不开两种现场：
+
+      · 同一个人说完一句停顿 0.5s 继续 —— 切了就是碎句；
+      · A 说完、B 立刻接话，中间只有 0.3~0.5s —— 不切就是串话。
+
+    两者时长同量级，所以改用身份：记住**上一张在说话的脸**，若它已经
+    不说了、而现在说话的是另一张脸，就是换人。
+
+    ``update(speaking_tracks, primary)`` 返回 ``None``（不切）或新的说话人
+    track（换人，该切）。规则：
+
+      · 本帧没有人在说（A 刚停/停顿中）→ ``None``，记住的仍是 A；
+      · A 恢复说话（同一 track）→ ``None``（抖动/停顿不切）；
+      · A 还在说、B 也开始说（交叠）→ ``None``；
+      · A 不说了、B 在说 → 返回 B；
+      · 给了 ``primary`` 且它正在说话时只认 primary —— 旁听者在 A 停顿时
+        插话不会触发切分（唇动门控本来就会把他置零）。
+    """
+
+    def __init__(self) -> None:
+        self.last: Optional[str] = None
+
+    def update(self, speaking_tracks, primary=None) -> Optional[str]:
+        tracks = [str(t) for t in speaking_tracks if t not in (None, "")]
+        if not tracks:
+            return None
+        prim = None if primary in (None, "", -1) else str(primary)
+        if prim is not None and prim not in tracks:
+            # primary 不在「正在说话」集合里：要么服务端快照过期，要么
+            # 说话的是旁听者 —— 都不能当作换人证据，保持上一次判定。
+            return None
+        cand = prim if prim is not None else tracks[0]
+        prev = self.last
+        self.last = cand
+        if prev is None or prev == cand or prev in tracks:
+            return None
+        return cand
+
+    def reset(self) -> None:
+        self.last = None

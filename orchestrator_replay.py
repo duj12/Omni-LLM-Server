@@ -1118,17 +1118,22 @@ class StatusOverlay:
         self.asr_text = text or ""
         self.asr_partial = partial
 
-    def add_segment(self, index: Optional[int], text: str) -> None:
+    def add_segment(self, index: Optional[int], text: str,
+                    face_uid: Optional[str] = None,
+                    face_track_id: Optional[str] = None) -> None:
         """记录一条 ASR final（声纹结果稍后异步回填）。"""
         if not text:
             return
-        self.segments.append({"idx": index, "text": text})
+        self.segments.append({"idx": index, "text": text,
+                              "fuid": face_uid, "ftid": face_track_id})
         del self.segments[:-self.max_segments]
 
     def set_speaker(self, index: Optional[int], text: str, *,
                     sid: Optional[str], score: Optional[float],
                     is_new: bool, provisional: bool,
-                    dur: Optional[float]) -> None:
+                    dur: Optional[float],
+                    face_uid: Optional[str] = None,
+                    face_track_id: Optional[str] = None) -> None:
         """把声纹结果回填到对应的段（按 asr_index，退化时按文本匹配）。"""
         target = None
         for seg in reversed(self.segments):
@@ -1140,11 +1145,16 @@ class StatusOverlay:
                 target = seg
                 break
         if target is None:
-            target = {"idx": index, "text": text}
+            target = {"idx": index, "text": text,
+                      "fuid": face_uid, "ftid": face_track_id}
             self.segments.append(target)
             del self.segments[:-self.max_segments]
         target.update(sid=sid, score=score, new=is_new,
                       prov=provisional, dur=dur)
+        if face_uid is not None:
+            target["fuid"] = face_uid
+        if face_track_id is not None:
+            target["ftid"] = face_track_id
 
     def add_tts(self, text: str) -> None:
         """追加语义：新播报加一行（与网页 `ttslog` 一致）。"""
@@ -1211,6 +1221,9 @@ class StatusOverlay:
                 bits.append("%.2f" % float(seg["score"]))
             if seg.get("dur"):
                 bits.append("%.1fs" % float(seg["dur"]))
+            _f = seg.get("fuid") or seg.get("ftid")
+            if _f:
+                bits.append("f:%s" % _f)
             prefix = " ".join(bits) + " | "
             t = self._fit(prefix, seg.get("text") or "", W - 2 * pad)
             seg_lines.append((prefix + t, seg))
@@ -1977,9 +1990,14 @@ class OrchestratorReplayClient:
                         dur = m.get("speaker_duration_s")
                         self.status.set_speaker(
                             m.get("asr_index"), txt, sid=sid, score=score,
-                            is_new=is_new, provisional=prov, dur=dur)
+                            is_new=is_new, provisional=prov, dur=dur,
+                            face_uid=m.get("face_uid"),
+                            face_track_id=m.get("face_track_id"))
                     else:
-                        self.status.add_segment(m.get("asr_index"), txt)
+                        self.status.add_segment(
+                            m.get("asr_index"), txt,
+                            face_uid=m.get("face_uid"),
+                            face_track_id=m.get("face_track_id"))
                 print(f"\n  [{tms}ms ASR final] {txt}")
                 if has_spk:
                     sid = m.get("speaker_id") or "未识别"
@@ -1989,6 +2007,9 @@ class OrchestratorReplayClient:
                           f"score={m.get('speaker_score')} "
                           f"dur={m.get('speaker_duration_s')}s "
                           f"reason={m.get('speaker_reason') or '-'}")
+                f = m.get("face_uid") or m.get("face_track_id")
+                if f:
+                    print(f"     人脸: {f}")
 
         elif t == "ic":
             # InteractionCore 的 Action 流（服务端决策 → 也推给 UI）。

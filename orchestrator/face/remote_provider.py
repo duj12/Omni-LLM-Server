@@ -960,6 +960,34 @@ class RemoteFaceProvider:
         interacting = valid and dwell_ms >= self.wake_dwell_ms
 
         tid = cached.get("track_id")
+        # ---- robot-multi-v2：primary_track_id + faces ------------------
+        # 顶层 primary_track_id 是服务端**当前主说话人**的即时值，不依赖
+        # 5Hz 的 state 缓存；切人检测要用它。faces 只在顶层没给时用来退化
+        # 选主（优先正在说话的），并留作诊断。
+        primary_tid = resp.get("primary_track_id")
+        if primary_tid in (None, "", -1):
+            primary_tid = None
+        else:
+            primary_tid = str(primary_tid)
+        faces_out = None
+        faces_raw = resp.get("faces")
+        if isinstance(faces_raw, list):
+            faces_out = tuple(
+                {
+                    "track_id": None if f.get("track_id") in (None, "", -1)
+                    else str(f.get("track_id")),
+                    "speaking": bool(f.get("speaking")),
+                }
+                for f in faces_raw if isinstance(f, dict)
+            )
+            if primary_tid is None:
+                speaking_faces = [f for f in faces_out
+                                  if f["speaking"] and f["track_id"]]
+                pick = (speaking_faces or
+                        [f for f in faces_out if f["track_id"]] or [None])[0]
+                primary_tid = pick["track_id"] if pick else None
+        if primary_tid is not None:
+            tid = primary_tid
         # ⚠️ ``state`` 只在**刷新帧**透出（≈5Hz）。本地 provider 也是这样。
         #    每帧都给会让 ``session.run_face_signals`` 以 25Hz 向下游投
         #    ``FaceState``（它按「有就给」去重），把下游与 IC 写队列淹掉。
@@ -976,14 +1004,18 @@ class RemoteFaceProvider:
             speaking=bool(resp.get("speaking")),
             lip_state=resp.get("lip_state") or "SILENT",
             interacting=interacting,
-            # ⚠️ dwell_ms / track_id 来自**缓存 state**（服务端顶层只有 dwell_ms，
-            #    没有 track_id），所以可能滞后一个 ≈208ms 的心跳。可接受 ——
-            #    关键是 ``interacting`` 与这里的 ``dwell_ms`` 取自**同一个数**，
+            # ⚠️ dwell_ms 来自**缓存 state**（服务端顶层只有 dwell_ms，没有
+            #    dwell 以外的缓存字段），可能滞后一个 ≈208ms 的心跳。可接受
+            #    —— 关键是 ``interacting`` 与这里的 ``dwell_ms`` 取自**同一个数**，
             #    自洽。否则唤醒时会出现「interacting=True 但 dwell_ms=0」，
             #    看起来像「没熬够就唤醒了」（本地实现踩过这个坑）。
+            #    track_id 优先用 robot-multi-v2 的 primary_track_id（见上），
+            #    没有时退回缓存 state 的 track_id。
             dwell_ms=dwell_ms,
             person_id=int(cached.get("person_id") or -1),
             track_id=str(tid) if tid not in (None, "", -1) else None,
+            primary_track_id=primary_tid,
+            faces=faces_out,
             identity_state=cached.get("identity_state"),
             state=state,
             state_seq=int(cached.get("state_seq") or -1),

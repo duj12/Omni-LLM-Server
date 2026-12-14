@@ -21,7 +21,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from orchestrator.asr.client import AsrClient  # noqa: E402
-from orchestrator.asr.lip_cut import SR, LipCutGate  # noqa: E402
+from orchestrator.asr.lip_cut import (  # noqa: E402
+    SR, LipCutGate, SpeakingFaceTracker,
+)
 
 _failures: list = []
 
@@ -248,9 +250,87 @@ def test_post_final() -> None:
     check(g2.armed, "归属窗口过后恢复普通判定（可正常武装）")
 
 
+def test_switch() -> None:
+    print("①b LipCutGate 换人触发")
+    ms = SR // 1000
+    g = LipCutGate(arm_ms=240, silence_ms=10000, switch_ms=200,
+                   cooldown_s=0.8)
+    g.segment_started()
+    g.step(0, True, True, speaker_key="A")
+    g.step(240 * ms, True, True, speaker_key="A")
+    check(g.armed, "A 说满 arm_ms 后武装")
+    check(not g.step(300 * ms, True, True, speaker_key="A"),
+          "同一 key 不触发切分")
+    check(not g.step(320 * ms, True, True, speaker_key="B"),
+          "换人第一帧不切")
+    check(not g.step(500 * ms, True, True, speaker_key="B"),
+          "新 key 未满 switch_ms 不切")
+    check(g.step(520 * ms, True, True, speaker_key="B"),
+          "新 key 持续 switch_ms 触发")
+    check(g.last_reason == "switch", "触发原因标记为 switch")
+
+    # 未武装时不因换人而切
+    g2 = LipCutGate(arm_ms=240, silence_ms=10000, switch_ms=200)
+    g2.segment_started()
+    g2.step(0, True, True, speaker_key="A")
+    check(not g2.step(200 * ms, True, True, speaker_key="B"),
+          "未武装时换人不切")
+
+    # key 为 None（没有 track）忽略
+    g3 = LipCutGate(arm_ms=240, silence_ms=10000, switch_ms=200)
+    g3.segment_started()
+    g3.step(0, True, True, speaker_key="A")
+    g3.step(240 * ms, True, True, speaker_key="A")
+    check(not g3.step(500 * ms, True, True, speaker_key=None),
+          "key=None 不当作换人")
+    check(not g3.step(800 * ms, True, True, speaker_key="A"),
+          "key=None 不会打断当前 key")
+
+    # 抖动 A→B→A：计时重置
+    g4 = LipCutGate(arm_ms=240, silence_ms=10000, switch_ms=200)
+    g4.segment_started()
+    g4.step(0, True, True, speaker_key="A")
+    g4.step(240 * ms, True, True, speaker_key="A")
+    g4.step(320 * ms, True, True, speaker_key="B")
+    g4.step(400 * ms, True, True, speaker_key="A")
+    g4.step(440 * ms, True, True, speaker_key="B")
+    check(not g4.step(600 * ms, True, True, speaker_key="B"),
+          "换人计时从中断处重新开始")
+    check(g4.step(640 * ms, True, True, speaker_key="B"),
+          "重新持续满 switch_ms 才切")
+
+    # invalid 帧不推进换人计时
+    g5 = LipCutGate(arm_ms=240, silence_ms=10000, switch_ms=200)
+    g5.segment_started()
+    g5.step(0, True, True, speaker_key="A")
+    g5.step(240 * ms, True, True, speaker_key="A")
+    g5.step(320 * ms, True, True, speaker_key="B")
+    check(not g5.step(600 * ms, False, False, speaker_key="B"),
+          "invalid 帧不触发换人切分")
+    check(g5.step(820 * ms, True, True, speaker_key="B"),
+          "有效帧恢复后仍按累计时长触发")
+
+
+def test_face_switch() -> None:
+    print("①c SpeakingFaceTracker（逐脸换人，与静音时长无关）")
+    t = SpeakingFaceTracker()
+    check(t.update(["A"], "A") is None, "第一张脸只记下，不切")
+    check(t.update([], "A") is None, "A 停顿时不切")
+    check(t.update(["A"], None) is None, "A 恢复（同一张脸）不切")
+    check(t.update(["A", "B"], "A") is None, "A 还在说（交叠）不切")
+    check(t.update(["B"], "B") == "B", "A 不说了、B 在说 → 换人")
+    check(t.update(["B"], "B") is None, "同一张 B 后续帧不重复切")
+    check(t.update(["C"], "A") is None,
+          "primary=A 没在说时，旁听者 C 不触发")
+    check(t.update(["C"], None) == "C",
+          "无 primary 信息（旧协议）时按新脸切")
+
+
 def main() -> None:
     asyncio.run(_scenario_runner())
     test_gate()
+    test_switch()
+    test_face_switch()
     test_post_final()
     print()
     if _failures:

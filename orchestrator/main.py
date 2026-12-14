@@ -619,6 +619,10 @@ async def build_session(sid: str, cfg: Settings, send_to_client,
         except Exception as exc:  # noqa: BLE001
             logger.error("[%s] 声纹启用失败，已禁用: %s", sid, exc)
 
+    # ---- 声纹换人切分（没有人脸时；依赖 spkv，可独立于声纹识别开启）----
+    if cfg.enable_asr:
+        sess.setup_voice_cut(cfg)
+
     return sess
 
 

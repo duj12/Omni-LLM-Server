@@ -80,12 +80,19 @@ export ORCH_ASR_LIP_GATE="${ORCH_ASR_LIP_GATE:-apply}"
 export ORCH_ASR_LIP_HOLD_MS="${ORCH_ASR_LIP_HOLD_MS:-0}"
 export ORCH_ASR_LIP_PREROLL_MS="${ORCH_ASR_LIP_PREROLL_MS:-1000}"
 export ORCH_ASR_LIP_STALE_MS="${ORCH_ASR_LIP_STALE_MS:-1500}"
-# 切分与事件确认都关掉：本实例只用 gate（参数保留便于回滚对比）。
-export ORCH_LIP_CUT="${ORCH_LIP_CUT:-off}"
+# 切分（多脸/静音）与事件确认分开：这里用 apply。
+# **换人切分按「逐脸 speaking」判定**：上一张在说话的脸不说了、现在换成
+# 另一张脸在说 → 立即收尾（不看静音时长）。同一个人停顿时长不受影响。
+# 旧的 primary_track_id 切换触发（更晚）默认关掉，由逐脸判定取代。
+export ORCH_LIP_CUT="${ORCH_LIP_CUT:-apply}"
 export ORCH_LIP_CUT_ARM_MS="${ORCH_LIP_CUT_ARM_MS:-240}"
-export ORCH_LIP_CUT_SILENCE_MS="${ORCH_LIP_CUT_SILENCE_MS:-300}"
+export ORCH_LIP_CUT_SILENCE_MS="${ORCH_LIP_CUT_SILENCE_MS:-600}"
 export ORCH_LIP_CUT_COOLDOWN_MS="${ORCH_LIP_CUT_COOLDOWN_MS:-800}"
 export ORCH_LIP_CUT_POST_FINAL_MS="${ORCH_LIP_CUT_POST_FINAL_MS:-800}"
+export ORCH_LIP_CUT_SWITCH_MS="${ORCH_LIP_CUT_SWITCH_MS:-0}"
+# 切分补偿（扣住最近 N ms 不发）：**默认关**，会显著增加 ASR 延迟。
+# 逐脸换人 + 唇动门控 preroll 已经能把切点放进停顿缝，正常不需要。
+export ORCH_LIP_CUT_LOOKAHEAD_MS="${ORCH_LIP_CUT_LOOKAHEAD_MS:-0}"
 export ORCH_LIP_CONFIRM="${ORCH_LIP_CONFIRM:-off}"
 export ORCH_LIP_CONFIRM_HOLD_MS="${ORCH_LIP_CONFIRM_HOLD_MS:-800}"
 export ORCH_LIP_CONFIRM_FINAL_HOLD_MS="${ORCH_LIP_CONFIRM_FINAL_HOLD_MS:-300}"
@@ -112,6 +119,17 @@ export ORCH_SPEAKER_MIN_SPEECH_S="${ORCH_SPEAKER_MIN_SPEECH_S:-1.5}"
 #: 可能是画外音，目标交互人可能第二/第三个才出现，所以放宽到识别下限
 #: 1.5s —— 每个陌生声音都能在线注册一次（会话内，session 结束即清）。
 export ORCH_SPEAKER_ENROLL_MIN_S="${ORCH_SPEAKER_ENROLL_MIN_S:-1.5}"
+#: **声纹换人切分**（没有人脸时）：同一段里两个说话人前后接话、VAD 不会
+#: 断开时，用滑动窗 embedding 的相似度突降触发一次 is_speaking=false。
+#: auto = 有脸模式 off（人脸切换负责）、voice_only 自动 apply。
+export ORCH_SPEAKER_CUT="${ORCH_SPEAKER_CUT:-auto}"
+export ORCH_SPEAKER_CUT_WIN_MS="${ORCH_SPEAKER_CUT_WIN_MS:-800}"
+export ORCH_SPEAKER_CUT_HOP_MS="${ORCH_SPEAKER_CUT_HOP_MS:-250}"
+export ORCH_SPEAKER_CUT_THRESHOLD="${ORCH_SPEAKER_CUT_THRESHOLD:-0.35}"
+export ORCH_SPEAKER_CUT_CONFIRM="${ORCH_SPEAKER_CUT_CONFIRM:-2}"
+export ORCH_SPEAKER_CUT_MIN_SEG_MS="${ORCH_SPEAKER_CUT_MIN_SEG_MS:-1500}"
+export ORCH_SPEAKER_CUT_COOLDOWN_MS="${ORCH_SPEAKER_CUT_COOLDOWN_MS:-1500}"
+export ORCH_SPEAKER_CUT_MIN_RMS_DBFS="${ORCH_SPEAKER_CUT_MIN_RMS_DBFS:--55}"
 
 # 算法 AEC 的 D 必须按设备实测；250ms 只是占位，默认仍为浏览器 AEC。
 export ORCH_AEC_DEFAULT_DELAY_MS="${ORCH_AEC_DEFAULT_DELAY_MS:-250}"
@@ -202,7 +220,8 @@ echo "  端口            = $PORT" >&2
 echo "  Agent gRPC      = $ORCH_AGENT_GRPC（每会话独立 Interact）" >&2
 echo "  Omni            = $ORCH_OMNI_URL" >&2
 echo "  人脸            = ${ORCH_FACE_SERVICE_URL:-本地 .so（仅单会话）}（音频 = $ORCH_FACE_AUDIO，8PCM = $ORCH_FACE_PCM8）" >&2
-echo "  唇动切分        = $ORCH_LIP_CUT（武装 ${ORCH_LIP_CUT_ARM_MS}ms / 静音 ${ORCH_LIP_CUT_SILENCE_MS}ms）" >&2
+echo "  唇动切分        = $ORCH_LIP_CUT（武装 ${ORCH_LIP_CUT_ARM_MS}ms / 静音 ${ORCH_LIP_CUT_SILENCE_MS}ms / 换人=逐脸 speaking / 前瞻 ${ORCH_LIP_CUT_LOOKAHEAD_MS}ms）" >&2
+echo "  声纹切分        = $ORCH_SPEAKER_CUT（win ${ORCH_SPEAKER_CUT_WIN_MS}ms hop ${ORCH_SPEAKER_CUT_HOP_MS}ms thr ${ORCH_SPEAKER_CUT_THRESHOLD}）" >&2
 echo "  唇动门控(ASR)   = $ORCH_ASR_LIP_GATE（前导 ${ORCH_ASR_LIP_PREROLL_MS}ms）" >&2
 echo "  事件唇动确认    = $ORCH_LIP_CONFIRM（起点前 ${ORCH_LIP_CONFIRM_HOLD_MS}ms / 段末前 ${ORCH_LIP_CONFIRM_FINAL_HOLD_MS}ms / 过期 ${ORCH_LIP_CONFIRM_STALE_MS}ms）" >&2
 echo "  声纹身份        = $ORCH_SPEAKER_VERIFY（threshold=$ORCH_SPEAKER_THRESHOLD provisional=$ORCH_SPEAKER_PROVISIONAL enroll_min=${ORCH_SPEAKER_ENROLL_MIN_S}s registry=${ORCH_SPEAKER_REGISTRY:-会话内}）" >&2

@@ -80,6 +80,8 @@ class OrchestratorSession:
         self.tts = None
         self.ref_track = None
         self.face_worker = None
+        #: 最近一帧人脸观测（voice_only 下永远为 None；段快照会读它）
+        self._last_face: Optional[dict] = None
         self.downstream = None
         #: 声纹旁路（orchestrator/speaker.py）；None = 未启用。
         self.speaker = None
@@ -379,7 +381,7 @@ class OrchestratorSession:
         # joint-v1 speaking 是**主说话人**的音视频结论，用它补一刀。
         # 三档：off（默认，行为不变）/ shadow（只记「本应切在何时」）/
         # apply（真发 is_speaking=false）。规则与实测见 asr/lip_cut.py。
-        from .asr.lip_cut import LipCutGate
+        from .asr.lip_cut import LipCutGate, SpeakingFaceTracker
         self._lip_cut_mode = str(
             config.get("lip_cut") or "off").strip().lower()
         if self._lip_cut_mode not in ("off", "shadow", "apply"):
@@ -394,12 +396,43 @@ class OrchestratorSession:
             silence_ms=int(_lc("lip_cut_silence_ms", 40)),
             cooldown_s=float(_lc("lip_cut_cooldown_ms", 800)) / 1000.0,
             post_final_ms=int(_lc("lip_cut_post_final_ms", 800)),
+            switch_ms=int(_lc("lip_cut_switch_ms", 200)),
         )
+        #: 逐脸 speaking → 换人判定（不看静音时长）。见
+        #: ``asr/lip_cut.SpeakingFaceTracker``：同一个人停顿/抖动不切，
+        #: 换成另一张脸在说才切。
+        self._speaker_face = SpeakingFaceTracker()
         #: 当前 ASR 段是否活跃（收到过 2pass-online、尚未 offline）。
         #: 段已经关了还发 is_speaking=false 会得到空 final，把状态清零。
         self._asr_seg_active = False
+        #: 人脸/声纹两路切分共用：切一次后的冷却，防止 200ms 内连切两刀。
+        self._last_cut_wall = float("-inf")
+        self._cut_cooldown_s = 0.8
+        #: 本段的起始人脸快照（段开始时记录，final 时带进 AsrDisplay）。
+        self._seg_face: Optional[dict] = None
+        #: 段号 → 人脸快照（声纹结果晚到，补 display 时用）。只留最近 16 段。
+        self._asr_face_by_seq: Dict[int, dict] = {}
+        #: 宿主侧 ASR 段序号（服务端切分后 index 可能重置，display/声纹
+        #: 回填不能依赖它）。
+        self._asr_seq = 0
+        #: 声纹换人切分（没有人脸时用；见 asr/spk_cut.py）。
+        self._voice_cut = None
+        self._voice_cut_mode = "off"
+        #: 切分补偿的前瞻缓冲（见 ``_push_asr``）。只在有人脸/声纹**真**
+        #: 切分时启用：换人事件总比真实边界晚 0.3~0.8s，而 ASR 不能撤回
+        #: 已发送的音频；扣住最近 lookahead_ms 不发，切分点就落在边界上，
+        #: 扣住的尾音进入下一段（「上一句把最后 300ms 让给下一句」）。
+        self._cut_la_target_ms = int(_lc("lip_cut_lookahead_ms", 300))
+        self._cut_la_samples = 0
+        self._cut_la_buf: Deque[np.ndarray] = deque()
+        self._cut_la_buffered = 0
+        if self._lip_cut_mode == "apply":
+            self._cut_la_samples = max(
+                0, self._cut_la_target_ms) * SR // 1000
         self.stats["lip_cut_fired"] = 0
         self.stats["lip_cut_shadow"] = 0
+        self.stats["segment_cut_fired"] = 0
+        self.stats["voice_cut_shadow"] = 0
 
         # ---- 唇动门控（ASR 上行：主说话人没在说 → 送静音）----------------
         #
@@ -529,6 +562,78 @@ class OrchestratorSession:
         logger.info("[%s] 感知模式 %s 没有人脸 ⇒ 唇动确认旁路，"
                     "全部 ASR 结果直接下发", self.session_id,
                     self.perception_mode)
+
+    def setup_voice_cut(self, cfg) -> None:
+        """按配置启用声纹换人切分（必须在 ``self.speaker`` 建好之后调用）。
+
+        ``auto`` 的语义：**没有人脸的模式（voice_only）**自动 apply；
+        有脸的模式保持 off —— 那边由人脸切换/静音切分负责，声纹只做 ID。
+        """
+        from .perception import uses_face
+
+        mode = str(getattr(cfg, "speaker_cut", "off") or "off").lower()
+        if mode not in ("off", "shadow", "apply", "auto"):
+            mode = "off"
+        if mode == "auto":
+            mode = "off" if uses_face(self.perception_mode) else "apply"
+        self._voice_cut_mode = mode
+        # 声纹切分同样受益于前瞻缓冲：检测到换人时音频已越过边界。
+        if mode == "apply" and self._cut_la_target_ms > 0:
+            self._cut_la_samples = max(
+                self._cut_la_samples, self._cut_la_target_ms * SR // 1000)
+        if mode == "off":
+            return
+        try:
+            ext = self.speaker.ext if self.speaker is not None else None
+            if ext is None:
+                from .speaker import _SERVICE
+                ext = _SERVICE.extractor(cfg.speaker_model,
+                                         cfg.speaker_threads)
+            from .asr.spk_cut import VoiceChangeDetector
+            loop = asyncio.get_running_loop()
+
+            def _on_change(t_sample: int) -> None:
+                try:
+                    loop.call_soon_threadsafe(
+                        lambda: asyncio.ensure_future(
+                            self._on_voice_change(int(t_sample))))
+                except RuntimeError:
+                    pass
+
+            self._voice_cut = VoiceChangeDetector(
+                cfg, extractor=ext, on_change=_on_change,
+                session_id=self.session_id)
+            self._cut_cooldown_s = max(
+                self._cut_cooldown_s,
+                float(cfg.speaker_cut_cooldown_ms) / 1000.0)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("[%s] 声纹切分启用失败，已禁用: %s",
+                         self.session_id, exc)
+            self._voice_cut = None
+            self._voice_cut_mode = "off"
+
+    async def _on_voice_change(self, t_sample: int) -> None:
+        if self._voice_cut_mode == "shadow":
+            self.stats["voice_cut_shadow"] += 1
+            logger.info(
+                "[%s] 声纹切分(shadow)：t=%.2fs 本应在此刻收尾 ASR 段"
+                "（未执行）", self.session_id, t_sample / SR)
+            return
+        ok = await self._fire_segment_cut("voice-change", t_sample)
+        if not ok and self._voice_cut is not None:
+            # 被段状态/冷却拒绝：继续观察，别把本段剩下的换人也漏掉。
+            self._voice_cut.resume()
+
+    def _snapshot_seg_face(self) -> Optional[dict]:
+        """当前主说话人的轻量快照（段开始时记一次）。"""
+        lf = self._last_face or {}
+        if not lf:
+            return None
+        return {
+            "uid": lf.get("uid"),
+            "track_id": lf.get("primary_track_id") or lf.get("track_id"),
+            "score": lf.get("score"),
+        }
 
     def set_agv_motion(self, moving: bool, source: str = "client") -> None:
         """AGV 运动信号：``true`` ⇒ 完全不依赖人脸（与 off 同义）。
@@ -766,6 +871,42 @@ class OrchestratorSession:
         pad = np.zeros((x.shape[0], MIC_CHUNK - n), dtype=np.float32)
         return np.concatenate([x, pad], axis=1)
 
+    async def _push_asr(self, x: np.ndarray) -> None:
+        """推音频给 ASR；启用切分补偿时扣住最近 ``lookahead_ms``。
+
+        只延后**发送时刻**，不丢样本：被扣住的音频在下一次 push 时按
+        先进先出补发，会话收尾时由 ``_flush_asr_lookahead`` 送完。ASR
+        的时间轴仍从会话第 0 个样本开始（``stream_t0=0``），但
+        ``samples_sent`` 比真实音频晚 lookahead —— 触发切分时
+        ``cut_segment()`` 恰好落在真实换人边界上，扣住的尾音进入下一段。
+        """
+        if self._cut_la_samples <= 0:
+            await self.asr.push(x)
+            return
+        x = np.asarray(x, dtype=np.float32)
+        self._cut_la_buf.append(x)
+        self._cut_la_buffered += x.size
+        while self._cut_la_buffered > self._cut_la_samples:
+            head = self._cut_la_buf[0]
+            excess = self._cut_la_buffered - self._cut_la_samples
+            if head.size <= excess:
+                self._cut_la_buf.popleft()
+                self._cut_la_buffered -= head.size
+                await self.asr.push(head)
+            else:
+                # 切开队首，只发多出来的部分，使延迟严格等于 lookahead。
+                self._cut_la_buf[0] = head[excess:]
+                self._cut_la_buffered -= excess
+                await self.asr.push(head[:excess])
+
+    async def _flush_asr_lookahead(self) -> None:
+        """会话收尾：把前瞻缓冲里剩下的尾音送完（否则会丢最后 300ms）。"""
+        while self._cut_la_buf:
+            chunk = self._cut_la_buf.popleft()
+            self._cut_la_buffered -= chunk.size
+            await self.asr.push(chunk)
+        self._cut_la_buffered = 0
+
     async def _fanout_direct(self, x: np.ndarray) -> None:
         """无 AEC 时的直接扇出（AEC 未启用，或连接失败降级）。
 
@@ -783,7 +924,11 @@ class OrchestratorSession:
                       if self._lip_gate is not None else (seg,))
             try:
                 for c in chunks:
-                    await self.asr.push(c)
+                    # 声纹切分吃**实际送 ASR 的音频**：有唇动门控时，
+                    # 背景人声已被置零，不会拿它去切句。
+                    if self._voice_cut is not None:
+                        self._voice_cut.push_audio(c)
+                    await self._push_asr(c)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("ASR push 失败: %s", exc)
         if self.omni is not None:
@@ -1985,6 +2130,9 @@ class OrchestratorSession:
                 if not self._asr_seg_active:
                     self._asr_seg_active = True
                     self._lip_cut_gate.segment_started()
+                    self._seg_face = self._snapshot_seg_face()
+                    if self._voice_cut is not None:
+                        self._voice_cut.segment_started()
                     if self._lip_confirm is not None:
                         _sid, _pa = self._lip_confirm.on_segment_start(
                             self.clock.now(), time.monotonic())
@@ -1996,6 +2144,8 @@ class OrchestratorSession:
                 if self._asr_seg_active:
                     self._asr_seg_active = False
                     self._lip_cut_gate.segment_closed()
+                    if self._voice_cut is not None:
+                        self._voice_cut.segment_closed()
             # state 由 AsrClient.recv_loop 在本回调之前归纳好，这里直接取。
             st = self.asr.state.to_dict() if self.asr else None
             # ⚠️ 「UI 上没有 ASR 文字」有两种完全不同的原因：服务端**没收到**
@@ -2178,6 +2328,15 @@ class OrchestratorSession:
         """真正把一段 final 推给下游（未确认段永远不会走到这里）。"""
         from .downstream.interface import AsrFinal
         from .protocol import AsrDisplay
+        # 宿主侧段号：服务端在强制切分后会把自己的 index 重置，display 与
+        # 声纹回填不能依赖它（否则第二段会覆盖第一段的声纹行）。
+        seq = self._asr_seq
+        self._asr_seq += 1
+        face = self._seg_face or {}
+        self._asr_face_by_seq[seq] = face
+        if len(self._asr_face_by_seq) > 16:
+            for k in sorted(self._asr_face_by_seq)[:-16]:
+                self._asr_face_by_seq.pop(k, None)
         # 断句点也是一次语音活动 —— 心跳从这一刻起重新计时（下面那次
         # 断句触发的描述结束时会再推一次 `_desc_last_done_at`）。
         self._last_speech_at = time.monotonic()
@@ -2216,7 +2375,7 @@ class OrchestratorSession:
                     overlap_prob = 0.0
             try:
                 self.speaker.submit(
-                    t0, t1, int(fin.get("index") or 0), overlap_prob)
+                    t0, t1, seq, overlap_prob)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[%s] 声纹提交失败: %s", self.session_id, exc)
         # 兜底：万一这段**一个部分结果都没有**（低置信度被服务端整段
@@ -2240,7 +2399,9 @@ class OrchestratorSession:
                 phase="final", text=fin["text"],
                 t_ms=int(self.clock.seconds() * 1000),
                 state=st,
-                asr_index=int(fin.get("index") or 0),
+                asr_index=seq,
+                face_uid=face.get("uid"),
+                face_track_id=face.get("track_id"),
             ))
             # ---- ASR 断句触发（turn_trigger="asr"）----
             # OmniLLM 一直在以 force_listen 累积视听上下文（"边听边看"），
@@ -2953,6 +3114,16 @@ class OrchestratorSession:
                 # 映射到视频显示区。写死分辨率会导致框错位（实测踩过）。
                 fs = getattr(self.face_worker.provider, "_frame_size", None) \
                     if self.face_worker else None
+                # 主说话人 key：robot-multi-v2 的 primary_track_id 优先，
+                # 退化用 track_id。identity 只在 state 刷新帧上出现，未刷新
+                # 的帧沿用上一条 —— 但换 track 时必须清掉（不能把 A 的 uid
+                # 贴到 B 身上）。
+                _prev = self._last_face or {}
+                _key = ev.primary_track_id or ev.track_id
+                _prev_key = _prev.get("primary_track_id") or _prev.get("track_id")
+                _uid = (ev.state or {}).get("identity_id")
+                if _uid is None and _key is not None and _key == _prev_key:
+                    _uid = _prev.get("uid")
                 self._last_face = {
                     "valid": bool(ev.valid),
                     "box": [round(v, 1) for v in ev.box] if ev.box else None,
@@ -2964,18 +3135,59 @@ class OrchestratorSession:
                     #    `person_N`，而线上人脸库存的是真名，解析全失败 →
                     #    所有人都是同一个兜底值。**认人请用 uid**。
                     "person_id": int(ev.person_id),
-                    "uid": (ev.state or {}).get("identity_id"),
+                    "uid": _uid,
                     "identity_state": ev.identity_state,
                     "track_id": ev.track_id,
+                    "primary_track_id": ev.primary_track_id,
+                    "faces": ev.faces,
                     "src_w": fs[0] if fs else None,
                     "src_h": fs[1] if fs else None,
                 }
-                # 唇动切分：多模态判定主说话人已停下 → 让 ASR 段收尾。
-                # 在人脸信号循环里跑（25Hz，带 ev.t 采样轴时刻），不另起任务。
-                # off 时连状态机都不推进（见 `_fire_lip_cut` 的防御性检查）。
+                # 换人切分（**不看静音时长**）：只看「上一张在说话的脸」
+                # 是否换成了另一张。同一个人长停顿 / speaking 抖动不切；
+                # 两个人前后接话（中间只有 0.3~0.5s）也能切。
+                # 切点由唇动门控压住的 preroll 决定：A 报闭嘴后门已关，
+                # pending 里压着的正是 B 的开头。这里**先**发
+                # is_speaking=false，等下一块音频开门 flush，B 的开头自然
+                # 进新段（所以必须排在 `_lip_gate.observe` 之前）。
+                _spk_tracks = [
+                    f["track_id"] for f in (ev.faces or ())
+                    if f.get("speaking") and f.get("track_id")]
+                if not _spk_tracks and ev.speaking and _key is not None:
+                    _spk_tracks = [_key]
+                _switched = self._speaker_face.update(
+                    _spk_tracks, ev.primary_track_id)
+                if _switched is not None and self._lip_cut_mode != "off":
+                    if self._lip_cut_mode == "shadow":
+                        self.stats["lip_cut_shadow"] += 1
+                        logger.info(
+                            "[%s] 换人切分(shadow)：新说话人 %s，t=%.2fs"
+                            "（应在此刻收尾 ASR 段）", self.session_id,
+                            _switched, ev.t / SR)
+                    else:
+                        await self._fire_segment_cut(
+                            "face-speaker-change", ev.t)
+                # 唇动切分：多模态判定主说话人已停下 / 主说话人换人 → 让
+                # ASR 段收尾。在人脸信号循环里跑（25Hz，带 ev.t 采样轴
+                # 时刻），不另起任务。off 时连状态机都不推进。
+                #
+                # robot-multi-v2 的 faces 里如果有**别的脸**正在说话、而
+                # 主说话人已经停了，直接拿那张脸当切换候选 —— 这比等
+                # primary_track_id 翻转早 ~200-500ms（8775 的主说话人
+                # 选择有滞后）。切句不放行任何音频，旁听者仍由唇动 Gate
+                # 置零，不会被识别。
+                _speaking = bool(ev.speaking)
+                _cut_key = _key
+                if not _speaking:
+                    for _f in (ev.faces or ()):
+                        if _f.get("speaking") and _f.get("track_id"):
+                            _speaking = True
+                            _cut_key = str(_f["track_id"])
+                            break
                 if (self._lip_cut_mode != "off"
                         and self._lip_cut_gate.step(
-                            ev.t, ev.valid, ev.speaking)):
+                            ev.t, ev.valid, _speaking,
+                            speaker_key=_cut_key)):
                     await self._fire_lip_cut(ev)
                 # 唇动门控（ASR 上行）：记录最新「主说话人是否在说」。
                 if self._lip_gate is not None:
@@ -3070,7 +3282,7 @@ class OrchestratorSession:
                 self._push_face_display()
 
     async def _fire_lip_cut(self, ev) -> None:
-        """执行一次唇动切分（或 shadow 只记日志）。
+        """执行一次人脸侧切分（静音/换人；shadow 只记日志）。
 
         三档语义见 config.lip_cut。切分之后音频**继续送**，服务端从下一段
         重新识别；``AsrClient`` 负责吞掉这次收尾的 is_final（不当作流结束），
@@ -3081,26 +3293,65 @@ class OrchestratorSession:
             #    早先只对 shadow 提前 return，off 会一路走到 cut_segment()
             #    —— 横幅写着 off、实际仍在切（2026-12-04 实测踩过）。
             return
-        self._lip_cut_gate.fired()
+        reason = self._lip_cut_gate.last_reason or "silence"
         self.stats["lip_cut_fired"] += 1
         if self._lip_cut_mode == "shadow":
+            self._lip_cut_gate.fired()
             self.stats["lip_cut_shadow"] += 1
-            logger.info("[%s] 唇动切分(shadow)：t=%.2fs 主说话人已停下，"
-                        "本应在此刻收尾 ASR 段（未执行）",
-                        self.session_id, ev.t / SR)
+            logger.info(
+                "[%s] 唇动切分(shadow)：t=%.2fs 原因=%s，本应在此刻收尾 "
+                "ASR 段（未执行）", self.session_id, ev.t / SR, reason)
             return
-        if self.asr is None:
-            return
+        ok = await self._fire_segment_cut(f"face-{reason}", ev.t)
+        if not ok:
+            # 被段状态/冷却拒绝：把门状态机推进冷却，避免每帧都返回 True。
+            self._lip_cut_gate.fired()
+
+    async def _fire_segment_cut(self, reason: str,
+                                t_sample: Optional[int] = None) -> bool:
+        """人脸/声纹两路共用的切句入口。
+
+        - 只在 ASR 段活跃时发 ``is_speaking=false``（段已关会得到空 final，
+          把高置信快照清掉）；
+        - 人脸/声纹共用冷却，避免两路在同一时刻各切一刀；
+        - 成功后同时复位两个检测器，等下一段 ``2pass-online`` 重新武装。
+        """
+        if self.asr is None or not self._asr_seg_active:
+            return False
+        now = time.monotonic()
+        if now - self._last_cut_wall < self._cut_cooldown_s:
+            return False
+        # 换人/声纹切分：检测事件总比真实边界晚，靠前瞻缓冲把切点拉回
+        # 边界。静音切分相反 —— 检测本身就等了几百毫秒静音，再扣
+        # lookahead 会切进说话人最后几个字；先把缓冲送完，让切点落在
+        # 当前（静音）位置。
+        if reason not in ("face-switch", "voice-change",
+                          "face-speaker-change"):
+            try:
+                await self._flush_asr_lookahead()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[%s] 切分前 flush 前瞻缓冲失败：%s",
+                               self.session_id, exc)
         try:
             ok = await self.asr.cut_segment()
         except Exception as exc:  # noqa: BLE001
-            logger.warning("[%s] 唇动切分发送失败（忽略）：%s",
-                           self.session_id, exc)
-            return
-        if ok:
-            logger.info("[%s] 唇动切分 → ASR is_speaking=false（t=%.2fs，"
-                        "本会话第 %d 次）", self.session_id, ev.t / SR,
-                        self.asr.cuts)
+            logger.warning("[%s] 切分(%s)发送失败（忽略）：%s",
+                           self.session_id, reason, exc)
+            return False
+        if not ok:
+            return False
+        self._last_cut_wall = now
+        self._lip_cut_gate.fired(now)
+        if self._voice_cut is not None:
+            self._voice_cut.fired()
+        self.stats["segment_cut_fired"] += 1
+        key = "segment_cut_" + reason.replace("-", "_")
+        self.stats[key] = self.stats.get(key, 0) + 1
+        t_txt = "" if t_sample is None else f"，t={t_sample / SR:.2f}s"
+        logger.info("[%s] 切分(%s)%s → ASR is_speaking=false"
+                    "（本会话第 %d 次）", self.session_id, reason, t_txt,
+                    self.asr.cuts)
+        return True
 
     def _notify_playback_active(
         self,
@@ -3261,7 +3512,11 @@ class OrchestratorSession:
                           if self._lip_gate is not None else (seg,))
                 try:
                     for c in chunks:
-                        await self.asr.push(c)
+                        # 声纹切分吃**实际送 ASR 的音频**：有唇动门控时，
+                        # 背景人声已被置零，不会拿它去切句。
+                        if self._voice_cut is not None:
+                            self._voice_cut.push_audio(c)
+                        await self._push_asr(c)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("ASR push 失败: %s", exc)
             if self.omni is not None:
@@ -3282,12 +3537,14 @@ class OrchestratorSession:
         self.stats["speaker_results"] = self.stats.get("speaker_results", 0) + 1
         if res.is_new:
             self.stats["speaker_new_ids"] = self.stats.get("speaker_new_ids", 0) + 1
+        face = self._asr_face_by_seq.get(int(res.asr_index)) or {}
         logger.info(
             "[%s] 声纹 asr_index=%s speaker=%s score=%.3f new=%s prov=%s "
-            "dur=%.2fs rms=%.1f orig_rms=%s gain=%.1fdB reason=%s",
+            "dur=%.2fs rms=%.1f orig_rms=%s gain=%.1fdB reason=%s face=%s",
             self.session_id, res.asr_index, res.speaker_id, res.score,
             res.is_new, res.provisional, res.duration_s, res.rms_dbfs,
             res.original_rms_dbfs, res.gain_db, res.reason,
+            face.get("uid") or face.get("track_id") or "-",
         )
         self.post_downstream(AsrSpeakerUpdate(
             t=self.clock.now(),
@@ -3314,6 +3571,8 @@ class OrchestratorSession:
                 speaker_provisional=bool(res.provisional),
                 speaker_duration_s=float(res.duration_s),
                 speaker_reason=res.reason,
+                face_uid=face.get("uid"),
+                face_track_id=face.get("track_id"),
             ))
 
     def post_downstream(self, ev) -> None:
@@ -3628,6 +3887,10 @@ class OrchestratorSession:
         # 等 ASR 最终结果
         if self.asr is not None:
             try:
+                await self._flush_asr_lookahead()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("ASR 前瞻缓冲 flush 异常: %s", exc)
+            try:
                 await self.asr.drain(timeout=asr_timeout)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("ASR drain 异常: %s", exc)
@@ -3743,6 +4006,11 @@ class OrchestratorSession:
                 self.speaker.close()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("speaker 关闭异常: %s", exc)
+        if self._voice_cut is not None:
+            try:
+                self._voice_cut.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("声纹切分关闭异常: %s", exc)
 
     def summary(self) -> str:
         wall = time.monotonic() - self._t_wall0
@@ -3794,6 +4062,8 @@ class OrchestratorSession:
                              "回声不会被消除")
         if self._lip_gate is not None:
             lines.append(f"  {self._lip_gate.summary()}")
+        if self._voice_cut is not None:
+            lines.append(f"  {self._voice_cut.summary()}")
         if self._lip_confirm is not None:
             lines.append(f"  {self._lip_confirm.summary()}")
         return "\n".join(lines)

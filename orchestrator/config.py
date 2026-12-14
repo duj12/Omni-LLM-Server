@@ -459,6 +459,31 @@ class Settings:
     #: 音频环形缓冲长度。要覆盖 ASR 最长段 + 处理余量。
     speaker_ring_s: float = field(default_factory=lambda: float(
         os.environ.get("ORCH_SPEAKER_RING_S", "60")))
+    #: **声纹换人切分**：没有人脸时，用滑动窗 embedding 检测「同一段里
+    #: 换人了」，触发一次 is_speaking=false，把前后两个人的话切开。
+    #:   ``off``    = 关闭；
+    #:   ``shadow`` = 只打印相似度曲线/本应切在何时，不切；
+    #:   ``apply``  = 真的切；
+    #:   ``auto``   = 没有人脸的模式（voice_only）自动 apply，其余 off。
+    #: 算法与实测见 ``orchestrator/asr/spk_cut.py``。
+    speaker_cut: str = field(default_factory=lambda: os.environ.get(
+        "ORCH_SPEAKER_CUT", "auto").strip().lower())
+    speaker_cut_window_ms: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_SPEAKER_CUT_WIN_MS", "800")))
+    speaker_cut_hop_ms: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_SPEAKER_CUT_HOP_MS", "250")))
+    speaker_cut_threshold: float = field(default_factory=lambda: float(
+        os.environ.get("ORCH_SPEAKER_CUT_THRESHOLD", "0.35")))
+    speaker_cut_confirm: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_SPEAKER_CUT_CONFIRM", "2")))
+    #: 段开始多久后才允许切（同时用于建立段内参考 embedding）。
+    speaker_cut_min_seg_ms: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_SPEAKER_CUT_MIN_SEG_MS", "1500")))
+    speaker_cut_cooldown_ms: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_SPEAKER_CUT_COOLDOWN_MS", "1500")))
+    #: 低于这个电平的窗不参与比较（句尾/静音 embedding 不可信）。
+    speaker_cut_min_rms_dbfs: float = field(default_factory=lambda: float(
+        os.environ.get("ORCH_SPEAKER_CUT_MIN_RMS_DBFS", "-55")))
     #: **唇动切分**：用 8773 的多模态「主说话人是否在说话」结论，在用户
     #: 停下时给 ASR 发一次 ``is_speaking=false``，把当前 VAD 段提前收尾。
     #: 纯 VAD 只管能量停顿：说完一句、背景有人马上接话时会把两句合成一段。
@@ -484,6 +509,19 @@ class Settings:
     #: 不能用来武装新段。窗口过去或 t1 之后真正重新开口才恢复正常判定。
     lip_cut_post_final_ms: int = field(default_factory=lambda: int(
         os.environ.get("ORCH_LIP_CUT_POST_FINAL_MS", "800")))
+    #: 主说话人**切换**（robot-multi-v2 的 primary_track_id 变了）后，新
+    #: 说话人持续说多久就切。0 = 关闭切换触发（只保留静音触发）。
+    lip_cut_switch_ms: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_LIP_CUT_SWITCH_MS", "200")))
+    #: 切分补偿（毫秒）：人脸/声纹检测到换人时，音频其实已经越过边界了，
+    #: 而 ASR 又不能撤回已发送的音频。把最近这段音频**扣住不发**，切分时
+    #: ``cut_segment()`` 就落在真实边界上，扣住的尾音随下一段一起送 ——
+    #: 即「上一句把最后 N 毫秒让给下一句」。代价是 ASR 结果延迟 N 毫秒。
+    #: **默认 0（关闭）**：延迟太大。按 8775 实测，要覆盖它 0.6~0.8s 的
+    #: 切换滞后得 ~950ms；现在改用「逐脸换人触发 + 唇动门控 preroll」，
+    #: 不需要扣留。仅在 ``lip_cut``/``speaker_cut`` 为 apply 时生效。
+    lip_cut_lookahead_ms: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_LIP_CUT_LOOKAHEAD_MS", "0")))
     #: **唇动门控**（ASR 上行）：主说话人没在说时，把送 ASR 的音频换成
     #: 静音。与 ``lip_cut`` 的区别：那个只是让 ASR 提前分段，背景人声
     #: 照样被识别；这个让背景人声**根本进不了** ASR。

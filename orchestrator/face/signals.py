@@ -51,6 +51,13 @@ class FaceObservation:
     dwell_ms: int = 0
     #: 视觉跟踪 id（g1face 里是字符串，如 ``"1000003"``）；无人为 None。
     track_id: Optional[str] = None
+    #: robot-multi-v2 的主说话人 track（``primary_track_id``）。比 ``state``
+    #: 里的 track_id 更及时 —— 后者只在 ≈5Hz 的 state 刷新帧上更新。
+    #: 8773 joint-v1 / 本地 .so 没有这个字段时为 None。
+    primary_track_id: Optional[str] = None
+    #: robot-multi-v2 的 ``faces`` 精简列表：``((track_id, speaking), ...)``。
+    #: 只保留诊断与退化选主用；完整字段（box/身份）仍走顶层 primary。
+    faces: Optional[tuple] = None
     #: 身份状态机名：recognized / enrolled / unknown / register_failed /
     #: identify_error；None = 还没有识别结果。用来区分「低置信（unknown）」
     #: 与「压根没算出来（register_failed / identify_error）」。

@@ -301,6 +301,10 @@ class AsrDisplay:
     speaker_provisional: Optional[bool] = None
     speaker_duration_s: Optional[float] = None
     speaker_reason: str = ""
+    #: 本 ASR 段对应的人脸（段开始时快照，robot-multi-v2 的 primary）。
+    #: voice_only / 没识别到身份时为 None；仅 UI/回放用。
+    face_uid: Optional[str] = None
+    face_track_id: Optional[str] = None
     type: Literal["asr"] = "asr"
 
 
