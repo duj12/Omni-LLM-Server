@@ -598,7 +598,10 @@ class OrchestratorSession:
             mode = "off" if uses_face(self.perception_mode) else "apply"
         # 换人判定窗口需要声纹投票：即使有人脸（auto→off），也把
         # detector 建起来，只投票、不直接切句。
-        if self._decide_enabled:
+        # ⚠️ 只在**有人脸**的模式下这样做：voice_only 的唇动门控被
+        #    永久旁路（set_motion），没有「门关压住音频」这个前提，
+        #    判定窗口永远不会触发；那边仍用声纹直接切。
+        if self._decide_enabled and uses_face(self.perception_mode):
             self._voice_verdict_only = True
             if mode == "off":
                 mode = "verdict"
