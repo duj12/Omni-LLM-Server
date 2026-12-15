@@ -944,12 +944,6 @@ class RemoteFaceProvider:
         """服务响应 → ``FaceObservation``。"""
         # 流水线模式下回执晚到：身份事件要用**这张回执对应帧**的时刻
         self._cur_t = t
-        # 服务端的 state **一定非空**（本帧新刷的，或最近一次缓存快照）
-        cached = resp.get("state") or {}
-        if cached:
-            self._last_state = cached
-        else:
-            cached = self._last_state or {}
 
         valid = bool(resp.get("valid"))
         dwell_ms = int(resp.get("dwell_ms") or 0)
@@ -959,7 +953,6 @@ class RemoteFaceProvider:
         #: = IC 的 passerby 阈值，三处必须同值。
         interacting = valid and dwell_ms >= self.wake_dwell_ms
 
-        tid = cached.get("track_id")
         # ---- robot-multi-v2：primary_track_id + faces ------------------
         # 顶层 primary_track_id 是服务端**当前主说话人**的即时值，不依赖
         # 5Hz 的 state 缓存；切人检测要用它。faces 只在顶层没给时用来退化
@@ -986,12 +979,33 @@ class RemoteFaceProvider:
                 pick = (speaking_faces or
                         [f for f in faces_out if f["track_id"]] or [None])[0]
                 primary_tid = pick["track_id"] if pick else None
+
+        # ---- legacy state（8768 / 8773 / 本地 .so）----------------------
+        # robot-multi-v2（8775）没有旧版 ``state`` 对象，但同样带
+        # ``state_fresh: true``；必须从顶层 + 主脸 ``faces[]`` 合成同构的
+        # state，否则 IC 收到的是空 dict（脸/身份/轨全被清成 NONE）。
+        legacy_state = resp.get("state")
+        if isinstance(legacy_state, dict) and legacy_state:
+            cached = legacy_state
+            self._last_state = cached
+            fresh = bool(resp.get("state_fresh"))
+        elif isinstance(faces_raw, list):
+            cached = self._state_from_v2(resp, primary_tid, faces_raw)
+            self._last_state = cached
+            fresh = bool(resp.get("state_fresh", True))
+        else:
+            # 服务端没有给本帧 state：沿用最近一次缓存快照
+            cached = self._last_state or {}
+            fresh = bool(resp.get("state_fresh"))
+
+        tid = cached.get("track_id")
         if primary_tid is not None:
             tid = primary_tid
-        # ⚠️ ``state`` 只在**刷新帧**透出（≈5Hz）。本地 provider 也是这样。
-        #    每帧都给会让 ``session.run_face_signals`` 以 25Hz 向下游投
-        #    ``FaceState``（它按「有就给」去重），把下游与 IC 写队列淹掉。
-        state = dict(cached) if resp.get("state_fresh") else None
+        # ⚠️ 旧协议 ``state`` 只在**刷新帧**透出（≈5Hz）。本地 provider 也是
+        #    这样。每帧都给会让 ``session.run_face_signals`` 以 25Hz 向下游
+        #    投 ``FaceState``（它按「有就给」去重），把下游与 IC 写队列淹掉。
+        #    8775 每帧都是 ``state_fresh=true``，由下游的去重/IC 侧合并兜住。
+        state = dict(cached) if fresh else None
         if state is not None:
             self._maybe_emit_identity(cached)
 
@@ -1024,6 +1038,150 @@ class RemoteFaceProvider:
     # ------------------------------------------------------------------ #
     #  身份
     # ------------------------------------------------------------------ #
+
+    def _state_from_v2(self, resp: dict[str, Any], primary_tid: Optional[str],
+                       faces_raw: list) -> dict[str, Any]:
+        """robot-multi-v2 响应 → 规范 ``state`` dict（与 G1 的字段同构）。
+
+        8775 把逐脸信息放在 ``faces[]``（``track_id`` / ``present_conf`` /
+        ``bbox_area_ratio`` / ``lip_speaking_confidence`` / ``identity_*``），
+        顶层只有当前主脸的标量；没有旧协议的 ``state`` 对象。下游 IC 只认
+        规范 state 的键，所以在这里按主脸合成一份。
+        """
+        cands = [f for f in faces_raw if isinstance(f, dict)]
+        face: Optional[dict[str, Any]] = None
+        if primary_tid is not None:
+            for f in cands:
+                if str(f.get("track_id")) == primary_tid:
+                    face = f
+                    break
+        if face is None:
+            speaking = [f for f in cands if f.get("speaking")]
+            with_tid = [f for f in cands
+                        if f.get("track_id") not in (None, "", -1)]
+            face = (speaking or with_tid or [None])[0]
+        if face is None:
+            face = {}
+
+        ident = face.get("identity") if isinstance(face.get("identity"), dict) else None
+        top_ident = resp.get("identity") if isinstance(resp.get("identity"), dict) else None
+
+        def pick(*cands):
+            for c in cands:
+                if c is not None:
+                    return c
+            return None
+
+        uid = pick(
+            face.get("identity_id"),
+            ident.get("uid") if ident else None,
+            ident.get("identity_id") if ident else None,
+            top_ident.get("uid") if top_ident else None,
+            top_ident.get("identity_id") if top_ident else None,
+            resp.get("identity_id"),
+        ) or None
+        iconf = pick(
+            face.get("identity_confidence"),
+            ident.get("confidence") if ident else None,
+            top_ident.get("confidence") if top_ident else None,
+            resp.get("confidence"),
+        )
+        if iconf is None:
+            iconf = "NONE"
+        if uid is None:
+            iconf = "NONE"
+        name = pick(
+            face.get("display_name"),
+            ident.get("name") if ident else None,
+            top_ident.get("name") if top_ident else None,
+            resp.get("display_name"),
+        )
+        if uid is None:
+            name = None
+        istate = pick(
+            face.get("identity_state"),
+            ident.get("state") if ident else None,
+            top_ident.get("state") if top_ident else None,
+            resp.get("identity_state"),
+        )
+        sim = pick(
+            face.get("identity_similarity"),
+            ident.get("similarity") if ident else None,
+            top_ident.get("similarity") if top_ident else None,
+            resp.get("similarity"),
+        )
+        bmi = pick(
+            face.get("best_match_index"),
+            top_ident.get("best_match_index") if top_ident else None,
+            resp.get("best_match_index"),
+        )
+        src_ts = pick(
+            face.get("identity_source_timestamp_us"),
+            ident.get("source_timestamp_us") if ident else None,
+            top_ident.get("source_timestamp_us") if top_ident else None,
+        )
+        ext = bool(pick(
+            face.get("identity_external"),
+            top_ident.get("identity_external") if top_ident else None,
+            resp.get("identity_external"),
+            False,
+        ))
+
+        present = pick(face.get("present_conf"),
+                       "HIGH" if (face and bool(resp.get("valid"))) else None)
+        if present is None:
+            present = "NONE"
+        lip_conf = face.get("lip_speaking_confidence")
+        if not lip_conf:
+            if not face:
+                lip_conf = "NONE"
+            elif resp.get("speaking"):
+                lip_conf = ("HIGH"
+                            if (resp.get("lip_state")
+                                or face.get("lip_state")) == "SPEAKING"
+                            else "MEDIUM")
+            else:
+                lip_conf = "LOW"
+
+        tid = primary_tid
+        if tid is None:
+            raw_tid = face.get("track_id")
+            tid = None if raw_tid in (None, "", -1) else str(raw_tid)
+
+        bar = face.get("bbox_area_ratio")
+        if bar is None:
+            box = resp.get("box") or face.get("box")
+            fs = self._frame_size
+            if box and fs and fs[0] and fs[1]:
+                x0, y0, x1, y1 = (float(v) for v in box)
+                bar = max(0.0, (x1 - x0) * (y1 - y0) / (fs[0] * fs[1]))
+            else:
+                bar = 0.0
+
+        dwell = resp.get("dwell_ms")
+        if dwell is None:
+            dwell = face.get("dwell_ms") or 0
+        return {
+            "timestamp_us": resp.get("timestamp_us", 0),
+            "frame_index": resp.get("frame_index"),
+            "face_present_confidence": present,
+            "lip_speaking_confidence": lip_conf,
+            "track_id": tid,
+            "dwell_ms": int(dwell or 0),
+            "speaking_retract_dwell_ms": None,
+            "bbox_area_ratio": float(bar or 0.0),
+            "identity_id": uid,
+            "identity_confidence": iconf,
+            "display_name": name,
+            "identity_source_timestamp_us": src_ts,
+            "identity_external": ext,
+            "identity_similarity": sim,
+            "best_match_index": bmi,
+            "identity_state": istate,
+            "slot": resp.get("slot"),
+            "state_seq": resp.get("state_seq"),
+            "greet_text": pick(face.get("greet_text"), resp.get("greet_text")),
+        }
 
     def _maybe_emit_identity(self, cached: dict[str, Any]) -> None:
         """身份变化 → 攒一条待取事件。
