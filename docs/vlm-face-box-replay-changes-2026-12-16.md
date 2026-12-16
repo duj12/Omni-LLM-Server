@@ -16,7 +16,7 @@
 
 | env | 缺省 | 含义 |
 |---|---|---|
-| `ORCH_VLM_BOX_DRAW` | `0` | 总开关：`1` = 给送 VLM 的帧副本画框，并把 state head 人物分析题面切到「红框人物」；`0` = 逐字节保持原路径，题面仍问「主要人物」 |
+| `ORCH_VLM_BOX_DRAW` | `0` | 总开关：`1` = 给送 VLM 的帧副本画框，并把 state head 人物分析题面与 Omni 描述提示词切到「红框人物」；`0` = 逐字节保持原路径，题面仍问「主要人物」 |
 | `ORCH_VLM_BOX_WAIT` | `1` | `1` = 先按 A（`obs.t == frame_t` 精确等待）；`0` = 不等，全部直接走 B |
 | `ORCH_VLM_BOX_TIMEOUT_MS` | `50` | A 的等待总超时（毫秒） |
 | `ORCH_VLM_BOX_POLL_ROUNDS` | `5` | A 的轮询轮数（每轮间隔 ≈ timeout_ms / rounds ≈ 10ms） |
@@ -80,6 +80,39 @@
     `rel.interaction`（人物之间）、`env.scene`、`env.lighting`。
 - 说明：题面按开关切换，不逐帧检测是否真的画上了框（如某帧无有效观测或
   缺 Pillow 未画框，题面仍按 `box_draw` 走）。
+
+### A.4 Omni 描述提示词随画框开关切换
+
+与 A.3 同口径：`ORCH_VLM_BOX_DRAW=1` 时 Omni（Qwen3-Omni 文本/描述链）改用
+画框版 prompt，把红色人脸框语义告诉模型（红框标出的是要分析的人物；多帧中
+框可能切换，只取被框次数最多的那个人）；`0` 时所有 prompt 与旧版逐字一致。
+
+- `orchestrator/omni/describe.py` 新增 `BOX_DRAW_HINT` 与 `*_BOX` 变体：
+  - `STATE_SYSTEM_PROMPT_BOX`：8 键契约 system prompt，在「输出格式」前插入
+    红框语义（注意力/动作/情绪/自身特征/行为/位置/主要交互对象均指红框人物；
+    人数与人物之间的互动仍按全场写），其余逐字同原版；
+  - `DESC_ONLY_SYSTEM_PROMPT_BOX` / `DESC_ONLY_DESCRIBE_SYSTEM_PROMPT_BOX`
+    （desc-only 默认形态）：`FEATURE` 只写被红色人脸框框住的人物，附加
+    「次数最多」规则；`ENV` 不变；
+  - `DESC_ONLY_INSTRUCTION_BOX`（显式画框指令）与
+    `FULL_INSTRUCTION_BOX` / `TURN_INSTRUCTION_BOX` /
+    `SHORT_FULL_INSTRUCTION_BOX` / `SHORT_TURN_INSTRUCTION_BOX`
+    （原指令末尾追加 `BOX_DRAW_HINT`）；
+  - `partial_instruction(stage, slots, box_draw=False)` 新增 `box_draw`
+    参数，白名单模式底稿同样切到 `*_BOX` 变体。
+- `orchestrator/main.py`：描述模式选 system prompt 时按
+  `cfg.omni_vlm_box_draw` 在原版与 `*_BOX` 版之间切换；显式
+  `ORCH_OMNI_DESCRIBE_SYSTEM_PROMPT` 覆盖仍最高优先（不追加画框提示）。
+- `orchestrator/session.py`：`_do_describe` 选每轮注入指令时按
+  `self._vlm_box_draw` 在 `*_BOX` 变体与原版之间切换（desc-only / 短文本 /
+  白名单 / 8 键四条路径都覆盖）。
+- 说明：与 A.3 一样只按开关切 prompt，不逐帧检测该帧是否真的画上了框；
+  `box_draw=False` 路径逐字节不变。
+- 验证：`orchestrator/tests/test_vlm_box_draw.py` 新增 [14]：
+  原版常量不含「红色人脸框」、`*_BOX` 版含「红色人脸框/次数最多」且与原版
+  不同、`STATE_SYSTEM_PROMPT_BOX` 仍点名全部 8 键、`partial_instruction`
+  切换底稿、session `_do_describe` 在 desc-only 与 8 键模式下按
+  `ORCH_VLM_BOX_DRAW` 注入对应指令。
 
 ---
 

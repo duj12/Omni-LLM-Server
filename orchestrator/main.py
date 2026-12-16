@@ -412,16 +412,22 @@ async def build_session(sid: str, cfg: Settings, send_to_client,
         #    prompt ⇒ 必须挡住并说出来，不能静默照用。
         if describe_on and cfg.downstream_mode == "omni":
             from orchestrator.omni.describe import (
-                DESC_ONLY_DESCRIBE_SYSTEM_PROMPT, DESCRIBE_SYSTEM_PROMPT)
+                DESC_ONLY_DESCRIBE_SYSTEM_PROMPT,
+                DESC_ONLY_DESCRIBE_SYSTEM_PROMPT_BOX, DESCRIBE_SYSTEM_PROMPT,
+                STATE_SYSTEM_PROMPT_BOX)
             # 优先级：显式覆盖 > desc-only（文本只说两行）> 8 键契约。
             # desc-only 要与 state head 同时开才成立（枚举槽位得有人答），
             # `session._desc_only` 里有同一条与门。
+            # `ORCH_VLM_BOX_DRAW=1` 时选 `*_BOX` 变体（红框人物提示）。
             if cfg.omni_describe_system_prompt:
                 omni_prompt = cfg.omni_describe_system_prompt
             elif cfg.omni_text_desc_only and cfg.omni_state_head:
-                omni_prompt = DESC_ONLY_DESCRIBE_SYSTEM_PROMPT
+                omni_prompt = (DESC_ONLY_DESCRIBE_SYSTEM_PROMPT_BOX
+                               if cfg.omni_vlm_box_draw
+                               else DESC_ONLY_DESCRIBE_SYSTEM_PROMPT)
             else:
-                omni_prompt = DESCRIBE_SYSTEM_PROMPT
+                omni_prompt = (STATE_SYSTEM_PROMPT_BOX if cfg.omni_vlm_box_draw
+                               else DESCRIBE_SYSTEM_PROMPT)
             if hello and (hello.get("system_prompt") or "").strip():
                 logger.warning(
                     "[%s] 描述模式生效（ORCH_OMNI_DESCRIBE=1）—— **忽略**客户端"

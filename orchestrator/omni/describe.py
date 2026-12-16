@@ -27,6 +27,10 @@
   （`ORCH_STATE_SLOTS` 非空，默认 `attn.gaze,beh.activity,rel.person_count,
   rel.interaction`）：保留 8 行形状，只把 E2 已经答了的项交代成"别写"。
   为什么不直接砍成 4 行：见 `partial_instruction` 的 docstring。
+* `*_BOX` 变体 —— 仅在 `ORCH_VLM_BOX_DRAW=1`（送 VLM 的帧上叠画了红色
+  人脸框）时选用，语义与 `state_head/questions.py` 的 `box_draw` 分支一致：
+  红框标出的是要分析的人物，多帧中框可能切换、只取被框次数最多的那个人。
+  关时用原常量，逐字不变。
 
 关键约束：`system_prompt` 只在 `session.init` 时定一次（`input.append` 没有
 逐轮 prompt 字段）。所以"这一轮要什么"只能靠注入指令区分 —— 但也**只能
@@ -160,6 +164,21 @@ POSITION: 站在展台右侧
 #: `main.py` 装配 omni 时读的常量名 —— 保留它是为了不动调用点。
 DESCRIBE_SYSTEM_PROMPT = STATE_SYSTEM_PROMPT
 
+#: 画框语义（`ORCH_VLM_BOX_DRAW=1` 时送 VLM 的帧上叠画了红色人脸框）。
+#: 措辞与 `state_head/questions.py` 的 `box_draw` 分支一致。
+BOX_DRAW_HINT = ("注意：多帧画面中红色人脸框可能切换到不同人物，"
+                 "只分析在图片帧中被红色人脸框框住次数最多的那个人。")
+
+#: 8 键契约 system prompt 的画框变体：在「输出格式」前插入红框语义，
+#: 其余逐字同 `STATE_SYSTEM_PROMPT`。
+STATE_SYSTEM_PROMPT_BOX = STATE_SYSTEM_PROMPT.replace(
+    "输出格式：",
+    "画面中叠画的红色人脸框标出的是要分析的人物（下文的注意力、动作、情绪、"
+    "自身特征、行为、位置与主要交互对象均指这个人物；人数与人物之间的互动"
+    "仍按全场写）。" + BOX_DRAW_HINT + "\n输出格式：",
+    1,
+)
+
 #: 全量描述指令（以 ``trigger_reply(text=…)`` 注入）。
 #:
 #: 用户定调：「全量的是这个（demo 的 prompt）」—— 契约内容已经在 system
@@ -170,6 +189,7 @@ FULL_INSTRUCTION = (
     "不要确认、不要回应、不要以“好的/收到/现在开始”之类的话开头，从第一个字段名直接开始。\n"
     "8 个字段全部输出，每个字段一行，格式「字段名: 内容」。"
 )
+FULL_INSTRUCTION_BOX = FULL_INSTRUCTION + "\n" + BOX_DRAW_HINT
 
 #: **每轮**描述指令（VAD 断句点 / 10s 心跳注入）。
 #:
@@ -212,6 +232,7 @@ TURN_INSTRUCTION = (
     "POSITION: 画面中央\n"
     "不要与用户对话，不要确认，不要以“好的/收到”开头，从第一个字段名直接开始。"
 )
+TURN_INSTRUCTION_BOX = TURN_INSTRUCTION + "\n" + BOX_DRAW_HINT
 
 
 #: **短文本**版起点指令 —— 仅在 `ORCH_TEXT_SHORT=1` **且** state head 开着
@@ -240,6 +261,7 @@ SHORT_FULL_INSTRUCTION = (
     "不要输出 ATTENTION / ACTION / EMOTION / BEHAVIOR / RELATION —— "
     "那几个字段由另一个模型判定，你再写只会重复。"
 )
+SHORT_FULL_INSTRUCTION_BOX = SHORT_FULL_INSTRUCTION + "\n" + BOX_DRAW_HINT
 
 #: **短文本**版每轮指令。与 `SHORT_FULL_INSTRUCTION` 同集，只是更短。
 #:
@@ -255,6 +277,7 @@ SHORT_TURN_INSTRUCTION = (
     "不要输出 ATTENTION / ACTION / EMOTION / BEHAVIOR / RELATION，"
     "也不要写“无变化”这类话；不确定的写“不可见”。"
 )
+SHORT_TURN_INSTRUCTION_BOX = SHORT_TURN_INSTRUCTION + "\n" + BOX_DRAW_HINT
 
 
 #: **desc-only** 模式的 system prompt —— schema §3 对齐后的默认形态。
@@ -306,14 +329,34 @@ ENV: 室外 红色汽车 树木
 实际可见的信息，不确定就省略；不要与用户对话，不要写 ATTENTION / ACTION /
 EMOTION / BEHAVIOR / RELATION / POSITION。"""
 
+#: desc-only 的画框变体：`FEATURE` 只描述红色人脸框框住的人物。
+DESC_ONLY_SYSTEM_PROMPT_BOX = """你是视频监控/行为分析助手。每轮只用两行关键词描述当前画面，
+格式照下面两行（示例内容与画面无关，只照格式）：
+FEATURE: 老年男性 黑色风衣
+ENV: 室外 红色汽车 树木
+画面中的红色人脸框标出的是要描述的人物，FEATURE 只写被红色人脸框框住的人物；
+注意多帧画面中红色人脸框可能切换到不同人物，只写被红色人脸框框住次数最多的
+那个人。词语之间只用一个空格，不要其它任何符号；每行最多 10 个字；只写画面里
+实际可见的信息，不确定就省略；不要与用户对话，不要写 ATTENTION / ACTION /
+EMOTION / BEHAVIOR / RELATION / POSITION。"""
+
 #: `main.py` 装配用（`ORCH_TEXT_DESC_ONLY=1` 且没有显式覆盖时选它）。
 DESC_ONLY_DESCRIBE_SYSTEM_PROMPT = DESC_ONLY_SYSTEM_PROMPT
+DESC_ONLY_DESCRIBE_SYSTEM_PROMPT_BOX = DESC_ONLY_SYSTEM_PROMPT_BOX
 
 #: desc-only 的注入指令。**每轮与起点同一套** —— 起点那份也不需要更长。
 DESC_ONLY_INSTRUCTION = (
     "本轮直接输出两行，格式照抄，词语之间只用一个空格（示例内容与画面无关）：\n"
     "FEATURE: 老年男性 黑色风衣\n"
     "ENV: 室外 红色汽车 树木\n"
+    "从 FEATURE: 开始，不要确认、不要回应。"
+)
+DESC_ONLY_INSTRUCTION_BOX = (
+    "本轮直接输出两行，格式照抄，词语之间只用一个空格（示例内容与画面无关）：\n"
+    "FEATURE: 老年男性 黑色风衣\n"
+    "ENV: 室外 红色汽车 树木\n"
+    "FEATURE 只写被红色人脸框框住的人物；多帧画面中红色人脸框可能切换到不同"
+    "人物，只写被红色人脸框框住次数最多的那个人。\n"
     "从 FEATURE: 开始，不要确认、不要回应。"
 )
 
@@ -341,7 +384,7 @@ _SLOT_OMIT = {
 }
 
 
-def partial_instruction(stage: str, slots) -> str:
+def partial_instruction(stage: str, slots, box_draw: bool = False) -> str:
     """**白名单模式**的指令：全量 8 行，但省掉 E2 已经答了的项。
 
     与 `SHORT_TURN_INSTRUCTION` 的区别：短文本版要求"只输出 4 行"，而实测
@@ -349,9 +392,13 @@ def partial_instruction(stage: str, slots) -> str:
     所以这里**保留 8 行形状**，只在细节上划清边界 —— 即使模型多写了，
     编排侧拼接时也只是重复一遍同样的结论，不会丢信息。
 
-    ``slots`` 为空（E2 全出）时退回普通指令，等价于老行为。
+    ``slots`` 为空（E2 全出）时退回普通指令，等价于老行为；``box_draw=True``
+    时底稿用对应的 `*_BOX` 变体。
     """
-    base = FULL_INSTRUCTION if stage == "full" else TURN_INSTRUCTION
+    if stage == "full":
+        base = FULL_INSTRUCTION_BOX if box_draw else FULL_INSTRUCTION
+    else:
+        base = TURN_INSTRUCTION_BOX if box_draw else TURN_INSTRUCTION
     omit = [_SLOT_OMIT[s] for s in (slots or ()) if s in _SLOT_OMIT]
     if not omit:
         return base

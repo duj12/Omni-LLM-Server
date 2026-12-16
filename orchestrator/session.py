@@ -3113,10 +3113,12 @@ class OrchestratorSession:
             logger.info("[%s] 有新鲜帧了 ⇒ 补发起点全量描述", self.session_id)
         if stage == "full":
             self._desc_pending_full = False
-        from .omni.describe import (DESC_ONLY_INSTRUCTION, FULL_INSTRUCTION,
-                                    SHORT_FULL_INSTRUCTION,
-                                    SHORT_TURN_INSTRUCTION, TURN_INSTRUCTION,
-                                    partial_instruction)
+        from .omni.describe import (
+            DESC_ONLY_INSTRUCTION, DESC_ONLY_INSTRUCTION_BOX,
+            FULL_INSTRUCTION, FULL_INSTRUCTION_BOX,
+            SHORT_FULL_INSTRUCTION, SHORT_FULL_INSTRUCTION_BOX,
+            SHORT_TURN_INSTRUCTION, SHORT_TURN_INSTRUCTION_BOX,
+            TURN_INSTRUCTION, TURN_INSTRUCTION_BOX, partial_instruction)
         # config 覆盖（`ORCH_OMNI_DESCRIBE_*_INSTRUCTION`）—— 调 prompt 不用
         # 改代码；空则用 `omni/describe.py` 的默认。
         #
@@ -3127,23 +3129,31 @@ class OrchestratorSession:
         # 由 typed-question 模型作答，文本侧只留 FEATURE / ENV / POSITION
         # 三个自由文本槽位 + 一行 DESCRIPTION。两个条件缺一不可 —— 没有
         # state head 还砍掉 5 个键，状态就直接丢了。
+        box = self._vlm_box_draw
         if self._desc_only:
             # 两行描述（FEATURE / ENV）：枚举槽位全归 state head，
             # 文本只说"人什么样、环境有什么、站在哪儿"。full / turn 同一套
             # —— 起点那份也不需要更长的版本。
-            default_instruction = DESC_ONLY_INSTRUCTION
+            default_instruction = (DESC_ONLY_INSTRUCTION_BOX if box
+                                   else DESC_ONLY_INSTRUCTION)
         elif self._desc_text_short:
             if self._state_slots:
                 # 白名单：E2 只答 4 个槽位 ⇒ 文本保留全量 8 行、只省掉这 4 项。
                 # 不能走短文本版（那样 ATTENTION/ACTION/EMOTION/BEHAVIOR/
                 # RELATION 的其余部分就没人答了）。
-                default_instruction = partial_instruction(stage, self._state_slots)
+                default_instruction = partial_instruction(
+                    stage, self._state_slots, box_draw=box)
             else:
-                default_instruction = (SHORT_FULL_INSTRUCTION if stage == "full"
-                                       else SHORT_TURN_INSTRUCTION)
+                default_instruction = (
+                    (SHORT_FULL_INSTRUCTION_BOX if box
+                     else SHORT_FULL_INSTRUCTION) if stage == "full"
+                    else (SHORT_TURN_INSTRUCTION_BOX if box
+                          else SHORT_TURN_INSTRUCTION))
         else:
-            default_instruction = (FULL_INSTRUCTION if stage == "full"
-                                   else TURN_INSTRUCTION)
+            default_instruction = (
+                (FULL_INSTRUCTION_BOX if box else FULL_INSTRUCTION)
+                if stage == "full"
+                else (TURN_INSTRUCTION_BOX if box else TURN_INSTRUCTION))
         if stage == "full":
             instruction = self._desc_full_instruction or default_instruction
         else:

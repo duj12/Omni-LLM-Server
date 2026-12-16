@@ -382,7 +382,8 @@ class Settings:
 
     # ---- VLM 送帧画人脸框（2026-12-16；默认关）----------------------------
     #: 1 = 给送 VLM 的帧**副本**画 face 服务的人脸框（face 输入 / raw dump
-    #: 仍是原始字节）；0 = 逐字节保持原路径。
+    #: 仍是原始字节），且 state head 题面与 Omni 描述提示词切到「红框人物」
+    #: 变体；0 = 逐字节保持原路径，提示词与旧版逐字一致。
     omni_vlm_box_draw: bool = field(default_factory=lambda: os.environ.get(
         "ORCH_VLM_BOX_DRAW", "0").strip().lower() not in
         ("0", "false", "off", "no", ""))

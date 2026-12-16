@@ -35,12 +35,17 @@ class FakeOmni:
     def __init__(self) -> None:
         self.frames: list = []
         self.state_frames: list = []
+        self.replies: list = []
 
     def offer_frame(self, jpeg: bytes) -> None:
         self.frames.append(jpeg)
 
     def offer_state_frame(self, jpeg: bytes) -> None:
         self.state_frames.append(jpeg)
+
+    async def trigger_reply(self, text: str, **kw) -> bool:
+        self.replies.append((text, dict(kw)))
+        return True
 
 
 class FakeObs:
@@ -350,6 +355,72 @@ def test_state_client_box_flag() -> None:
               f"ORCH_VLM_BOX_DRAW={int(draw)} ⇒ StateClient.box_draw={draw}")
 
 
+async def test_omni_prompts_follow_box_draw() -> None:
+    print("\n[14] Omni 提示词随 ORCH_VLM_BOX_DRAW 切换")
+    import orchestrator.omni.describe as d
+
+    pairs = [
+        (d.STATE_SYSTEM_PROMPT, d.STATE_SYSTEM_PROMPT_BOX),
+        (d.DESC_ONLY_SYSTEM_PROMPT, d.DESC_ONLY_SYSTEM_PROMPT_BOX),
+        (d.DESC_ONLY_INSTRUCTION, d.DESC_ONLY_INSTRUCTION_BOX),
+        (d.FULL_INSTRUCTION, d.FULL_INSTRUCTION_BOX),
+        (d.TURN_INSTRUCTION, d.TURN_INSTRUCTION_BOX),
+        (d.SHORT_FULL_INSTRUCTION, d.SHORT_FULL_INSTRUCTION_BOX),
+        (d.SHORT_TURN_INSTRUCTION, d.SHORT_TURN_INSTRUCTION_BOX),
+    ]
+    for base, box in pairs:
+        tag = base.splitlines()[0][:18]
+        check("红色人脸框" not in base, f"原版不含画框提示（{tag}…）")
+        check("红色人脸框" in box and "次数最多" in box,
+              f"画框版说明红框人物与次数最多（{tag}…）")
+        check(box != base, f"画框版与原版不同（{tag}…）")
+    check(d.DESC_ONLY_DESCRIBE_SYSTEM_PROMPT_BOX is d.DESC_ONLY_SYSTEM_PROMPT_BOX,
+          "desc-only 装配别名指向画框版")
+    check(all(k in d.STATE_SYSTEM_PROMPT_BOX for k in d.STATE_KEYS),
+          "STATE_SYSTEM_PROMPT_BOX 仍点名全部 8 键")
+    check("红色人脸框" in d.partial_instruction("turn", ["attn.gaze"],
+                                                box_draw=True)
+          and "红色人脸框" not in d.partial_instruction("turn", ["attn.gaze"]),
+          "partial_instruction 按 box_draw 切换底稿")
+
+    from orchestrator.session import OrchestratorSession
+    # desc-only（线上默认）：注入指令随开关切换
+    for draw, want in ((True, d.DESC_ONLY_INSTRUCTION_BOX),
+                       (False, d.DESC_ONLY_INSTRUCTION)):
+        try:
+            sess = OrchestratorSession("t-box-prompt-desc", {
+                "omni_state_head": True,
+                "omni_text_desc_only": True,
+                "omni_vlm_box_draw": draw,
+            })
+        except Exception as exc:  # noqa: BLE001
+            print(f"  [SKIP] 本机起不了 desc-only 会话（{exc}）")
+            break
+        omni = FakeOmni()
+        sess.omni = omni
+        await sess._do_describe("full")
+        if sess._desc_task is not None:
+            await asyncio.gather(sess._desc_task, return_exceptions=True)
+        sess.closed = True
+        check([t for t, _ in omni.replies] == [want],
+              f"ORCH_VLM_BOX_DRAW={int(draw)} ⇒ desc-only 注入对应指令")
+    # 8 键模式（关掉 state head）：起点/每轮指令同样切换
+    for draw, want in ((True, d.FULL_INSTRUCTION_BOX),
+                       (False, d.FULL_INSTRUCTION)):
+        sess = OrchestratorSession("t-box-prompt-8k", {
+            "omni_state_head": False,
+            "omni_vlm_box_draw": draw,
+        })
+        omni = FakeOmni()
+        sess.omni = omni
+        await sess._do_describe("full")
+        if sess._desc_task is not None:
+            await asyncio.gather(sess._desc_task, return_exceptions=True)
+        sess.closed = True
+        check([t for t, _ in omni.replies] == [want],
+              f"ORCH_VLM_BOX_DRAW={int(draw)} ⇒ 8 键起点注入对应指令")
+
+
 async def _amain() -> None:
     await test_draw_off_keeps_sync_path()
     await test_a_exact_hit_draws_once()
@@ -362,6 +433,7 @@ async def _amain() -> None:
     await test_face_and_raw_keep_original_bytes()
     await test_draw_failure_falls_back_to_original()
     await test_replay_path_on_video_omni()
+    await test_omni_prompts_follow_box_draw()
 
 
 def main() -> int:
