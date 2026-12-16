@@ -11,11 +11,12 @@
 画面下方扩展一条黑色信息栏：**左下**显示 vlm-jev 字段（多行），**右下**
 显示 Omni 描述（右对齐、限宽折行）。两种播放模式：
 
-  1. `--mode face`（缺省）：按人脸服务 fps 播放原视频，复用
+  1. `--mode face`：按人脸服务 fps 播放原视频，复用
      `orchestrator_replay.py` 同款人脸框叠加与 `latest_face` hold；
-  2. `--mode vlm`：按 VLM fps（2fps）播放服务端回传的 `vlm.frame`
-     （缺省 `kind=state`，即送 state head 的 1280×720 画框后帧），该帧
-     已由服务端画框（`ORCH_VLM_BOX_DRAW=1`）时不再本地叠框。
+  2. `--mode vlm`（缺省）：会话期间只采集 `vlm.frame/state/desc`（帧载荷
+     落临时目录），会话结束后按服务端 `frame_id` / `source_frame_ids` /
+     `source_frame_id` 配对、hold-forward 叠加，离线渲染对齐 mp4
+     （描述/状态绝不早于其源帧出现；见 `vlm_aligned.py`）。
 
 两种模式下，窗口显示与 `--save-video` 保存的 mp4 都包含底部信息栏；
 人脸框仍画在视频区域内。上行发送节奏与 `orchestrator_replay.py` 一致
@@ -32,14 +33,18 @@ import asyncio
 import base64
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Dict, Optional, Tuple
 
 import numpy as np
 
 import orchestrator_replay as rep
+
+from vlm_aligned import AlignedVlmRenderer, build_ffmpeg_cmd
 
 #: 默认编排服务地址（与 `orchestrator_replay.py` 保持一致，即内部测试服务）。
 DEFAULT_HOST = rep.DEFAULT_HOST
@@ -75,16 +80,42 @@ class VlmReplayClient(rep.OrchestratorReplayClient):
         self.vlm_frame_seq = 0
         self.vlm_frame_count = 0
         self.vlm_frame_at: Optional[float] = None
+        #: 对齐回放全量记录（帧载荷落临时目录，内存只留索引）
+        self.frame_log: list = []   # (frame_id, t_ms, kind, path)
+        self.state_log: list = []
+        self.desc_log: list = []
+        self._frame_dir: Optional[str] = None
+        self._frame_file_seq = 0
+
+    def _store_frame_file(self, jpeg: bytes) -> Optional[str]:
+        if self._frame_dir is None:
+            self._frame_dir = tempfile.mkdtemp(prefix="vlm_replay_frames_")
+        self._frame_file_seq += 1
+        path = os.path.join(self._frame_dir,
+                            f"f{self._frame_file_seq:06d}.jpg")
+        try:
+            with open(path, "wb") as fh:
+                fh.write(jpeg)
+        except OSError:
+            return None
+        return path
+
+    def cleanup_frames(self) -> None:
+        d, self._frame_dir = self._frame_dir, None
+        if d:
+            shutil.rmtree(d, ignore_errors=True)
 
     async def _handle(self, m: dict) -> None:
         t = m.get("type")
         if t == "vlm.state":
             self.vlm_state = m
             self.vlm_state_at = time.monotonic()
+            self.state_log.append(m)
             return
         if t == "vlm.desc":
             self.vlm_desc = m
             self.vlm_desc_at = time.monotonic()
+            self.desc_log.append(m)
             return
         if t == "vlm.frame":
             kind = str(m.get("kind") or "state")
@@ -95,12 +126,22 @@ class VlmReplayClient(rep.OrchestratorReplayClient):
                 return
             if not jpeg:
                 return
+            fid = None
+            raw_fid = m.get("frame_id")
+            if raw_fid is not None:
+                try:
+                    fid = int(raw_fid)
+                except (TypeError, ValueError):
+                    fid = None
+            t_ms = int(m.get("t_ms") or 0)
+            path = self._store_frame_file(jpeg)
+            if path is not None:
+                self.frame_log.append((fid, t_ms, kind, path))
             self.vlm_frame_seq += 1
             self.vlm_frame_count += 1
             self.vlm_frame_at = time.monotonic()
             self.vlm_frames[kind] = jpeg
-            self.vlm_frame_meta[kind] = (
-                self.vlm_frame_seq, int(m.get("t_ms") or 0))
+            self.vlm_frame_meta[kind] = (self.vlm_frame_seq, t_ms)
             return
         await super()._handle(m)
 
@@ -117,6 +158,10 @@ class VlmReplayClient(rep.OrchestratorReplayClient):
 # ====================================================================== #
 #  底部信息栏
 # ====================================================================== #
+
+#: compose 未显式传消息时的哨兵：回退读 client 最新值（face 模式 / 实时路径）
+_FROM_CLIENT = object()
+
 
 class VlmInfoBar:
     """把 vlm-jev 字段（左下）与 Omni 描述（右下）画到扩展出的黑色底栏。"""
@@ -178,9 +223,10 @@ class VlmInfoBar:
         return s
 
     @staticmethod
-    def _jev_lines(msg: Optional[dict]) -> list:
+    def _jev_lines(msg: Optional[dict],
+                   empty: str = "JEV: (等待 vlm.state)") -> list:
         if not msg:
-            return ["JEV: (等待 vlm.state)"]
+            return [empty]
         state = msg.get("state")
         strings: Dict[str, str] = {}
         if isinstance(state, dict) and state:
@@ -203,15 +249,19 @@ class VlmInfoBar:
         return [f"{k}: {strings[k]}" for k in ordered]
 
     @staticmethod
-    def _desc_lines(msg: Optional[dict]) -> list:
+    def _desc_lines(msg: Optional[dict],
+                    empty: str = "DESC: (等待 vlm.desc)") -> list:
         if not msg:
-            return ["DESC: (等待 vlm.desc)"]
+            return [empty]
         text = str(msg.get("text") or "").strip()
         if not text:
             return ["DESC: (无内容)"]
         return text.splitlines()
 
-    def compose(self, frame: np.ndarray) -> np.ndarray:
+    def compose(self, frame: np.ndarray,
+                state_msg=_FROM_CLIENT, desc_msg=_FROM_CLIENT,
+                jev_empty: str = "JEV: (等待 vlm.state)",
+                desc_empty: str = "DESC: (等待 vlm.desc)") -> np.ndarray:
         thr, w = frame.shape[:2]
         bar_h = self.bar_h
         out = np.zeros((thr + bar_h, w, 3), dtype=np.uint8)
@@ -221,12 +271,17 @@ class VlmInfoBar:
             return out
         pad, lh = self.pad, self.lh
         half = max(40, int(w * 0.48) - pad)
-        client = self._client()
-        state_msg = getattr(client, "vlm_state", None) if client is not None else None
-        desc_msg = getattr(client, "vlm_desc", None) if client is not None else None
+        if state_msg is _FROM_CLIENT or desc_msg is _FROM_CLIENT:
+            client = self._client()
+            if state_msg is _FROM_CLIENT:
+                state_msg = (getattr(client, "vlm_state", None)
+                             if client is not None else None)
+            if desc_msg is _FROM_CLIENT:
+                desc_msg = (getattr(client, "vlm_desc", None)
+                            if client is not None else None)
 
         lines = []
-        for raw in self._jev_lines(state_msg):
+        for raw in self._jev_lines(state_msg, jev_empty):
             lines.extend(self._wrap(raw, half))
         for i, line in enumerate(lines[:self.max_lines]):
             y = thr + pad + (i + 1) * lh - int(lh * 0.2)
@@ -234,7 +289,7 @@ class VlmInfoBar:
                                      rep.FaceOverlay._BGR_TXT_IDLE)
 
         dlines = []
-        for raw in self._desc_lines(desc_msg):
+        for raw in self._desc_lines(desc_msg, desc_empty):
             dlines.extend(self._wrap(raw, half))
         dlines = dlines[:self.max_lines]
         for i, line in enumerate(dlines):
@@ -341,19 +396,11 @@ class VlmFrameWindow:
     def _ensure_writer(self, w: int, h: int) -> None:
         if not self.out_path or self._proc is not None:
             return
-        cmd = ["ffmpeg", "-loglevel", "error", "-y",
-               "-f", "rawvideo", "-pix_fmt", "bgr24",
-               "-s", f"{w}x{h}", "-r", str(self.fps), "-i", "pipe:0"]
-        if (self.mux_audio and self.video_path
-                and abs(self.play_speed - 1.0) < 1e-6):
-            cmd += ["-i", self.video_path, "-map", "0:v", "-map", "1:a?",
-                    "-c:a", "aac", "-b:a", "128k", "-shortest"]
-        else:
-            cmd += ["-an"]
-        cmd += ["-c:v", "libx264", "-preset", self.preset,
-                "-crf", str(self.crf),
-                "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-                self.out_path]
+        cmd = build_ffmpeg_cmd(
+            self.out_path, w, h, self.fps, crf=self.crf, preset=self.preset,
+            mux_video_path=self.video_path,
+            with_audio=bool(self.mux_audio and self.video_path
+                            and abs(self.play_speed - 1.0) < 1e-6))
         self._proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
                                       stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL)
@@ -464,13 +511,46 @@ def build_parser() -> argparse.ArgumentParser:
     p.description = "VLM 调试回放客户端（底部信息栏显示 vlm-jev 与 Omni 描述）"
     p.set_defaults(host=DEFAULT_HOST, save_video=DEFAULT_SAVE_VIDEO)
     p.add_argument("--mode", choices=["face", "vlm"], default=DEFAULT_MODE,
-                   help="face（默认）= 按人脸服务 fps 播放原视频并叠框；"
-                        "vlm = 按 VLM fps（2fps）播放服务端回传的 vlm.frame")
+                   help="vlm（默认）= 只采集调试消息，会话结束后按源帧对齐"
+                        "离线渲染；face = 按人脸服务 fps 播放原视频并叠框")
     p.add_argument("--vlm-frame-kind", choices=["state", "omni"],
                    default="state",
                    help="--mode vlm 时播放哪种 VLM 帧（默认 state，"
                         "即送 state head 的画框后、resize 前帧）")
     return p
+
+
+def _render_aligned(args, client: "VlmReplayClient",
+                    info_bar: Optional["VlmInfoBar"], want_show: bool,
+                    audio_duration_s: float) -> None:
+    """会话结束后按 vlm.frame 时间轴对齐渲染（--mode vlm）。"""
+    if not args.video or info_bar is None:
+        if client.frame_log or client.state_log or client.desc_log:
+            print("  ⚠️ 缺 --video 或信息栏不可用 —— 跳过对齐渲染")
+        return
+    if not client.frame_log:
+        print("  ⚠️ 全程未收到 vlm.frame（服务端未开 vlm_debug / state head / "
+              "Omni 视觉？），未写出任何帧")
+        return
+    renderer = AlignedVlmRenderer(
+        info_bar, fps=VLM_FPS, out_path=args.save_video,
+        crf=args.video_crf, preset=args.video_preset,
+        show=want_show, disp_scale=args.disp_scale,
+        video_path=args.video, audio_duration_s=audio_duration_s)
+    try:
+        res = renderer.render(client.frame_log, client.state_log,
+                              client.desc_log)
+    except Exception as exc:  # noqa: BLE001
+        msg = f"对齐渲染失败：{exc}"
+        client.error = client.error or msg
+        print(f"  ⚠️ {msg}")
+        return
+    dst = (f" → {res['out_path']}") if res.get("out_path") else \
+        "（未落盘：--save-video 为空，只显示在窗口上）"
+    extra = (f"；丢弃 {res['dropped']} 帧（解码失败）"
+             if res.get("dropped") else "")
+    print(f"  对齐渲染 {res['frames']} 帧（{res['duration_s']:.1f}s）" + dst
+          + extra + ("；已 mux 原音频" if res.get("muxed") else ""))
 
 
 async def main_async(args) -> int:
@@ -600,6 +680,7 @@ async def main_async(args) -> int:
             print(f"  ⚠️ 无法写 IC 事件文件（{exc}）")
 
     window = None
+    info_bar = None
     if args.video and (want_show or args.save_video):
         ovl = rep.FaceOverlay(font_path=args.overlay_font,
                               scale=args.overlay_scale,
@@ -626,21 +707,16 @@ async def main_async(args) -> int:
                 disp_scale=args.disp_scale, burn_status=False,
                 speaker=speaker if window_plays_src else None,
                 info_bar=info_bar)
+            window.start()
+            if not window.ok:
+                print(f"  ⚠️ 回放窗口/录像不可用：{window.err}")
+                window = None
+            elif not window.out_path:
+                print("  （只显示、不存文件；要存成 mp4 给 --save-video 一个路径）")
         else:
-            window = VlmFrameWindow(
-                client, args.save_video, kind=args.vlm_frame_kind,
-                fps=VLM_FPS, show=want_show, info_bar=info_bar,
-                crf=args.video_crf, preset=args.video_preset,
-                mux_audio=not args.no_source_audio,
-                video_path=args.video, play_speed=args.replay_speed,
-                disp_scale=args.disp_scale,
-                speaker=speaker if window_plays_src else None)
-        window.start()
-        if not window.ok:
-            print(f"  ⚠️ 回放窗口/录像不可用：{window.err}")
-            window = None
-        elif not window.out_path:
-            print("  （只显示、不存文件；要存成 mp4 给 --save-video 一个路径）")
+            print("  vlm 模式：会话期间只采集 vlm.frame/state/desc，"
+                  "结束后按源帧时间轴对齐渲染"
+                  + ("（--show 在渲染阶段出窗）" if want_show else ""))
 
     t0 = time.monotonic()
     try:
@@ -668,12 +744,15 @@ async def main_async(args) -> int:
                 dst = (f" → {window.out_path}") if window.out_path else \
                     "（未落盘：--save-video 为空，只显示在窗口上）"
                 print(f"  渲染 {window.frames} 帧" + dst)
-            elif args.mode == "vlm":
-                print("  ⚠️ 全程未收到匹配的 vlm.frame（服务端可能未开 "
-                      "vlm_debug / state head / Omni 视觉），未写出任何帧")
         if speaker is not None:
             speaker.close()
         await client.close(save=True)
+        if args.mode == "vlm":
+            try:
+                _render_aligned(args, client, info_bar, want_show,
+                                len(audio) / float(rep.SR))
+            finally:
+                client.cleanup_frames()
 
     if args.mode == "vlm":
         print(f"  vlm.frame 收到：{client.vlm_frame_count} 帧"

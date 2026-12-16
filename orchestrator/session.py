@@ -295,6 +295,10 @@ class OrchestratorSession:
         self._vlm_box_tasks: set = set()
         #: 客户端在 session.start 显式带 vlm_debug=true 时才回传调试消息
         self._vlm_debug = False
+        #: 仅 vlm_debug：vlm.frame 的自增 frame_id（对齐回放的帧身份）
+        self._vlm_frame_seq = 0
+        #: 触发本轮描述时最后真正进 Omni KV 的帧 id（仅 vlm_debug；读走即清）
+        self._desc_source_frame_id: Optional[int] = None
         from .omni.state_schema import parse_slots
         _slots_raw = str(config.get("omni_state_slots", "") or "")
         if self._desc_only and parse_slots(_slots_raw):
@@ -1680,7 +1684,9 @@ class OrchestratorSession:
             self._dump_omni.append((now_ms, jpeg))
         if self.omni is not None:
             self.omni.offer_frame(jpeg)
-            self._emit_vlm_frame_debug(now_ms, jpeg, "omni")
+            fid = self._emit_vlm_frame_debug(now_ms, jpeg, "omni")
+            if fid is not None:
+                self.omni.note_pending_frame_id(fid)
         # replay 只有这一路：state 帧历史的旁路供帧也要接上
         # （replay 按自身 `--omni-fps` 发帧，须与 ORCH_STATE_FPS 配对，
         # 见 docs/jev-state-changes-2026-12-15.md §5）
@@ -1702,7 +1708,9 @@ class OrchestratorSession:
             return
         self._last_state_ms = now_ms
         self.omni.offer_state_frame(jpeg)
-        self._emit_vlm_frame_debug(now_ms, jpeg, "state")
+        fid = self._emit_vlm_frame_debug(now_ms, jpeg, "state")
+        if fid is not None:
+            self.omni.note_state_frame_id(fid)
 
     def _maybe_feed_omni(self, jpeg: bytes, now_ms: int) -> None:
         """按 1s 边界把**同一份字节**转给 OmniLLM。
@@ -1736,7 +1744,9 @@ class OrchestratorSession:
             return
         self._last_omni_ms = now_ms
         self.omni.offer_frame(jpeg)
-        self._emit_vlm_frame_debug(now_ms, jpeg, "omni")
+        fid = self._emit_vlm_frame_debug(now_ms, jpeg, "omni")
+        if fid is not None:
+            self.omni.note_pending_frame_id(fid)
         # 不再单独落 omni 这一路：它是 face 那一路的子集（同一份字节），
         # mkv 里已经有了（见 `_KEEP_FACE_MJPEG` 的说明）。
         if self._dump_on and _KEEP_FACE_MJPEG:
@@ -1822,10 +1832,14 @@ class OrchestratorSession:
                 return
             if need_state:
                 self.omni.offer_state_frame(drawn)
-                self._emit_vlm_frame_debug(frame_ms, drawn, "state")
+                fid = self._emit_vlm_frame_debug(frame_ms, drawn, "state")
+                if fid is not None:
+                    self.omni.note_state_frame_id(fid)
             if need_omni:
                 self.omni.offer_frame(drawn)
-                self._emit_vlm_frame_debug(frame_ms, drawn, "omni")
+                fid = self._emit_vlm_frame_debug(frame_ms, drawn, "omni")
+                if fid is not None:
+                    self.omni.note_pending_frame_id(fid)
                 if self._dump_on and _KEEP_FACE_MJPEG:
                     self._dump_omni.append((frame_ms, drawn))
                 if count_omni_stat:
@@ -1836,15 +1850,21 @@ class OrchestratorSession:
             logger.warning("[%s] VLM 送帧任务异常: %s", self.session_id, exc)
 
     def _emit_vlm_frame_debug(self, t_ms: int, jpeg: bytes,
-                              kind: str) -> None:
-        """仅当客户端显式请求 vlm_debug 时回传实际送 VLM 的帧副本。"""
+                              kind: str) -> Optional[int]:
+        """仅当客户端显式请求 vlm_debug 时回传实际送 VLM 的帧副本。
+
+        返回本帧分配的 debug-only ``frame_id``；未开启时返回 ``None``。
+        """
         if not self._vlm_debug:
-            return
+            return None
         import base64 as _b64
         from .protocol import VlmFrameDisplay
+        self._vlm_frame_seq += 1
+        fid = self._vlm_frame_seq
         self._send_display(VlmFrameDisplay(
-            t_ms=int(t_ms), kind=kind,
+            t_ms=int(t_ms), kind=kind, frame_id=fid,
             jpeg_base64=_b64.b64encode(jpeg).decode("ascii")))
+        return fid
 
     @property
     def recording(self) -> bool:
@@ -2972,7 +2992,17 @@ class OrchestratorSession:
                 self.stats.get("omni_desc_total_chars", 0) + _chars
             logger.info("[%s] 描述完成 stage=%s 耗时 %dms、%d 字",
                         self.session_id, stage, _ms, _chars)
+        else:
+            if self._vlm_debug:
+                # 对话回复轮：旧 tag 不能粘到下一轮描述
+                self._desc_source_frame_id = None
         return stage
+
+    def take_omni_desc_source_frame_id(self) -> Optional[int]:
+        """读走本轮描述的源帧 id 并清零（仅 vlm_debug 有效）。"""
+        fid = self._desc_source_frame_id
+        self._desc_source_frame_id = None
+        return fid
 
     def _seconds_since_last_frame(self) -> Optional[float]:
         """距最近一次**真正发出**的视频帧有多少秒。
@@ -3088,6 +3118,9 @@ class OrchestratorSession:
         self._desc_inflight = True
         self._desc_inflight_at = time.monotonic()
         self._omni_stage = str(stage)
+        if self._vlm_debug:
+            self._desc_source_frame_id = getattr(
+                self.omni, "_last_sent_frame_id", None)
 
         async def _do():
             try:
@@ -3148,6 +3181,16 @@ class OrchestratorSession:
             return
         if not frames:
             return
+        ids: List[int] = []
+        if self._vlm_debug:
+            ids_getter = getattr(self.omni, "recent_frames_id", None)
+            if callable(ids_getter):
+                try:
+                    ids = list(ids_getter(client.n_frames))
+                except Exception:  # noqa: BLE001
+                    ids = []
+            if len(ids) != len(frames):
+                ids = []
         res = await client.post_state(
             frames, stage=stage, session_id=self.session_id,
             transcript=self._transcript_of_state(),
@@ -3163,6 +3206,7 @@ class OrchestratorSession:
             confidence=res.get("confidence") or {},
             latency_ms=int(res.get("latency_ms") or 0),
             model=str(res.get("model") or ""),
+            source_frame_ids=ids,
         ))
 
     def _transcript_of_state(self) -> str:
@@ -3192,6 +3236,8 @@ class OrchestratorSession:
         """
         self._desc_inflight = False
         self._omni_stage = ""
+        if self._vlm_debug:
+            self._desc_source_frame_id = None
         self._desc_last_done_at = time.monotonic()
 
     def _ensure_desc_loop(self) -> None:
@@ -3299,6 +3345,8 @@ class OrchestratorSession:
                                self.session_id, stale_s)
                 self._desc_inflight = False
                 self._omni_stage = ""
+                if self._vlm_debug:
+                    self._desc_source_frame_id = None
                 self._desc_last_done_at = now
             if now - self._desc_last_done_at < self._desc_interval:
                 continue

@@ -91,6 +91,11 @@ class OmniClient:
 
         # 待发送的视频帧（1fps）。用最新的替换旧的 —— 旧画面没有价值。
         self._pending_frame: Optional[str] = None
+        #: 待发帧（``_pending_frame``）的 frame_id（仅 vlm_debug；与
+        #: ``_pending_frame`` 同点登记/消费，被新帧顶掉时不参与 desc 配对）
+        self._pending_frame_id: Optional[int] = None
+        #: 最近一次真正随音频进 KV 的帧的 frame_id（仅 vlm_debug）
+        self._last_sent_frame_id: Optional[int] = None
         #: 最近一次**真正随音频发出去**的视频帧时刻（monotonic）。
         #:
         #: ⚠️ 记的是"发出去"，不是 `offer_frame()` 那一刻：帧只是塞进
@@ -108,6 +113,9 @@ class OmniClient:
         #:    `ORCH_STATE_FPS` 旁路供帧，**不一定已进 Omni KV**（fps=2 时
         #:    一半的帧 Omni 没见过）。两条链结论的可比性以 1s 档帧为交集。
         self._frame_history: List[str] = []
+        #: 与 ``_frame_history`` 平行的 frame_id 列表（仅 vlm_debug；同一
+        #: 方法内同点 append + 裁剪，长度始终与帧历史可比）。
+        self._frame_id_history: List[int] = []
         #: 最近一次**供进帧历史**的时刻（monotonic）。state 定时循环用它做
         #: **新帧判定**；与 `last_frame_at`（已进 KV 的语义，描述链闸在用）
         #: 刻意分开 —— 见 `offer_state_frame` 的说明。
@@ -273,6 +281,25 @@ class OmniClient:
         del self._frame_history[:-8]
         self.last_state_frame_at = time.monotonic()
 
+    def note_state_frame_id(self, fid: Optional[int]) -> None:
+        """登记一帧进帧历史的 frame_id（仅 vlm_debug 调用）。"""
+        if fid is None:
+            return
+        self._frame_id_history.append(int(fid))
+        del self._frame_id_history[:-8]
+
+    def recent_frames_id(self, n: int = 3) -> List[int]:
+        """最近 ``n`` 帧的 frame_id（旧的在前）；长度不一致返回 ``[]``。"""
+        if n <= 0 or len(self._frame_id_history) != len(self._frame_history):
+            return []
+        return list(self._frame_id_history[-n:])
+
+    def note_pending_frame_id(self, fid: Optional[int]) -> None:
+        """登记待发帧（``_pending_frame``）的 frame_id（仅 vlm_debug）。"""
+        if fid is None:
+            return
+        self._pending_frame_id = int(fid)
+
     # ---- 帧访问器（给 state head 用）---------------------------------- #
 
     def last_frame_b64(self) -> Optional[str]:
@@ -326,6 +353,8 @@ class OmniClient:
             # （帧历史不在这里入史了：唯一写者是 `offer_state_frame`，
             # 旁路供帧即入史 —— 见该方法的说明。）
             self.last_frame_at = time.monotonic()
+            self._last_sent_frame_id = self._pending_frame_id
+            self._pending_frame_id = None
         # ⚠️ 所有音频推送一律 force_listen（只 prefill 进 KV，"边听边看"），
         # 由触发源决定何时生成：
         #   · turn_trigger="asr"      → 我方在 ASR final 时补触发

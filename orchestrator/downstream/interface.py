@@ -163,6 +163,7 @@ class OmniDescription:
     stage: Literal["full", "turn"]
     text: str
     response_id: str = ""
+    source_frame_id: Optional[int] = None
     kind: Literal["omni.description"] = "omni.description"
 
 
@@ -186,6 +187,7 @@ class OmniState:
     confidence: dict = field(default_factory=dict)
     latency_ms: int = 0
     model: str = ""
+    source_frame_ids: List[int] = field(default_factory=list)
     kind: Literal["omni.state"] = "omni.state"
 
 

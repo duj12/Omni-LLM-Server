@@ -37,7 +37,7 @@ def check(cond: bool, msg: str) -> None:
 def test_parser() -> None:
     print("\n[1] CLI 参数")
     args = vr.build_parser().parse_args(["--audio", "x.wav"])
-    check(args.mode == "face", "缺省 mode=face")
+    check(args.mode == "vlm", "缺省 mode=vlm（对齐回放）")
     check(args.vlm_frame_kind == "state", "缺省 vlm-frame-kind=state")
     check(hasattr(args, "save_video") and hasattr(args, "face_hold_ms")
           and hasattr(args, "overlay_scale") and hasattr(args, "ic_events_out"),

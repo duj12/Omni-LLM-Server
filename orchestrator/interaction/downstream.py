@@ -943,7 +943,8 @@ class InteractionDownstream:
             self._vlm_state = {}
         self._vlm_at = time.monotonic()
         self._vlm_stage = ev.stage
-        self._emit_vlm_desc(int(ev.t) * 1000 // 16000, ev.stage, text)
+        self._emit_vlm_desc(int(ev.t) * 1000 // 16000, ev.stage, text,
+                            source_frame_id=ev.source_frame_id)
         logger.info("[%s] VLM 描述已更新（stage=%s）%d 字，快照 %d 键：%r",
                     self.session_id, ev.stage, len(self._vlm),
                     len(self._vlm_state), self._vlm[:400])
@@ -1051,7 +1052,8 @@ class InteractionDownstream:
         self._state_stage = ev.stage
         self._emit_vlm_state(
             int(ev.t), ev.stage, e2, dict(ev.confidence or {}),
-            int(ev.latency_ms or 0), str(ev.model or ""))
+            int(ev.latency_ms or 0), str(ev.model or ""),
+            source_frame_ids=list(ev.source_frame_ids or []))
         logger.info("[%s] [VLM state] stage=%s %dms 模型=%s 槽位=%d "
                     "情绪=%s(视觉=%s, 语音=%s, conflict=%s)",
                     self.session_id, ev.stage, ev.latency_ms, ev.model or "-",
@@ -1061,23 +1063,27 @@ class InteractionDownstream:
 
     def _emit_vlm_state(self, t_ms: int, stage: str, state: dict,
                         confidence: dict, latency_ms: int,
-                        model: str) -> None:
+                        model: str,
+                        source_frame_ids: Optional[List[int]] = None) -> None:
         cb = self._on_vlm_state
         if cb is None:
             return
         try:
             cb(t_ms=t_ms, stage=stage, state=state,
-               confidence=confidence, latency_ms=latency_ms, model=model)
+               confidence=confidence, latency_ms=latency_ms, model=model,
+               source_frame_ids=list(source_frame_ids or []))
         except Exception:  # noqa: BLE001 —— 调试旁路失败不影响主流程
             logger.warning("[%s] vlm.state 调试回调失败", self.session_id,
                            exc_info=True)
 
-    def _emit_vlm_desc(self, t_ms: int, stage: str, text: str) -> None:
+    def _emit_vlm_desc(self, t_ms: int, stage: str, text: str,
+                       source_frame_id: Optional[int] = None) -> None:
         cb = self._on_vlm_desc
         if cb is None:
             return
         try:
-            cb(t_ms=t_ms, stage=stage, text=text)
+            cb(t_ms=t_ms, stage=stage, text=text,
+               source_frame_id=source_frame_id)
         except Exception:  # noqa: BLE001 —— 调试旁路失败不影响主流程
             logger.warning("[%s] vlm.desc 调试回调失败", self.session_id,
                            exc_info=True)

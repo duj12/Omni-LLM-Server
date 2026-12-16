@@ -93,9 +93,13 @@
 
 | type | 字段 | 含义 |
 |---|---|---|
-| `vlm.state` | `t_ms`, `stage`, `state`, `confidence`, `latency_ms`, `model` | state head 生效后的 E2（合并/白名单/情绪晚融合之后、人物可见性滞回丢弃的拍不发） |
-| `vlm.desc` | `t_ms`, `stage`, `text` | 被接受的 Omni 描述原文（空 / “无变化”不发） |
-| `vlm.frame` | `t_ms`, `kind`（`state`\|`omni`）, `jpeg_base64` | 实际送 VLM 的帧副本（画框后、resize 前）；`ORCH_VLM_BOX_DRAW=0` 时为该帧原字节 |
+| `vlm.state` | `t_ms`, `stage`, `state`, `confidence`, `latency_ms`, `model`, `source_frame_ids`（见 E） | state head 生效后的 E2（合并/白名单/情绪晚融合之后、人物可见性滞回丢弃的拍不发） |
+| `vlm.desc` | `t_ms`, `stage`, `text`, `source_frame_id`（见 E） | 被接受的 Omni 描述原文（空 / “无变化”不发） |
+| `vlm.frame` | `t_ms`, `kind`（`state`\|`omni`）, `jpeg_base64`, `frame_id`（见 E） | 实际送 VLM 的帧副本（画框后、resize 前）；`ORCH_VLM_BOX_DRAW=0` 时为该帧原字节 |
+
+> `source_frame_ids` / `source_frame_id` / `frame_id` 是后续「对齐回放」
+> （见 E 节）追加的 debug-only 配对字段；旧服务端不发这些字段，新客户端
+> 遇缺失时报错退出，不静默错位。
 
 - `orchestrator/interaction/downstream.py`：`InteractionDownstream` 新增可选回调
   `on_vlm_state` / `on_vlm_desc`，分别在 `_on_state` 确定生效 E2 后、`_on_vlm_description`
@@ -124,7 +128,7 @@ python vlm_replay.py --video s-xxx-raw.mkv --save-video out_vlm.mp4  --mode vlm 
 CLI 沿用 `orchestrator_replay.py` 的 `--video/--audio/--save-video/--show/--mute/
 --face-hold-ms/--overlay-*/--ic-events-out/...`，新增：
 
-- `--mode {face,vlm}`（缺省 `face`）
+- `--mode {face,vlm}`（缺省 `vlm`，即对齐回放，见 E 节）
 - `--vlm-frame-kind {state,omni}`（缺省 `state`，仅 `--mode vlm` 使用）
 
 两种模式：
@@ -132,10 +136,12 @@ CLI 沿用 `orchestrator_replay.py` 的 `--video/--audio/--save-video/--show/--m
 1. **`--mode face`**：同 `orchestrator_replay.py` 按 `--face-fps`（缺省 25）读原视频，
    `FaceOverlay` 用 `face.state` 的 `tracks[0].box` + `latest_face(hold 400ms)` 画框，
    再合成底部信息栏。
-2. **`--mode vlm`**：画面来源改为服务端回传的 `vlm.frame`（缺省 `kind=state`，即送
-   state head 的画框后、resize 前帧），按 VLM fps（`VLM_FPS=2.0`）播放/写视频；收到
-   新帧才出帧（最新帧语义）。该帧已由服务端画框（`ORCH_VLM_BOX_DRAW=1`）时不再本地
-   叠框；开关关时即原图。上行发送节奏不变（仍需音频/视频输入驱动服务端产出结果）。
+2. **`--mode vlm`（缺省，对齐回放）**：不再实时播画。会话期间只采集服务端回传的
+   `vlm.frame`（缺省 `kind=state`，即送 state head 的画框后、resize 前帧）、
+   `vlm.state`、`vlm.desc` 三份日志；会话结束后由渲染器按 `frame_id` 配对的源帧
+   时间轴离线合成（hold-forward，见 E 节）写 mp4 / 出窗。该帧已由服务端画框
+   （`ORCH_VLM_BOX_DRAW=1`）时不再本地叠框；开关关时即原图。上行发送节奏不变
+   （仍需音频/视频输入驱动服务端产出结果）。
 
 信息栏（两种模式都有，窗口显示与 `--save-video` 保存的 mp4 一致）：
 
@@ -147,8 +153,9 @@ CLI 沿用 `orchestrator_replay.py` 的 `--video/--audio/--save-video/--show/--m
 - **右下**：`vlm.desc` 描述原文，右对齐、限宽折行；无输出时显示占位/无内容；
 - 缺 cv2 / 字体时退化为占位或 ASCII 回退，不崩。
 
-回退提示：`--mode vlm` 下若 2s 内未收到 `vlm.frame`（服务端未开 `vlm_debug` /
-state head / Omni 视觉）明确打印告警，结束后若全程无帧也会明确提示，不静默。
+回退提示：`--mode vlm` 全程未收到 `vlm.frame`（服务端未开 `vlm_debug` / state head /
+Omni 视觉）时结束后明确告警、不写出；`vlm.state`/`vlm.desc` 均无配对字段（旧服务端）
+时报错退出，不静默错位回放；渲染期的未配对条数、不 mux 原音频、解码丢弃等告警见 E.5。
 
 ### B.3 改动文件
 
@@ -210,3 +217,131 @@ python -m orchestrator.tests.test_vlm_replay
   两模式退回原图/无框，`--mode vlm` 无框可画。
 - 评测回归：`tools/vlm_jev_eval` / `bench_compare` 在开关前后各跑一遍，确认画框对
   state 输出无明显漂移。
+
+---
+
+## E. vlm_replay 对齐回放（2026-12-16 增补）
+
+> E 节取代 B.2 中「`--mode vlm` 实时播放 `vlm.frame`」的描述：vlm 模式改为
+> **会话期间只采集，会话结束后离线按源帧时间轴对齐渲染**。B.1 三条调试消息
+> 相应追加配对字段 `frame_id` / `source_frame_ids` / `source_frame_id`，仍仅
+> `vlm_debug=true` 下发；非 debug 服务端路径逐字节不变。
+
+### E.1 背景：三条时间轴错位
+
+- `vlm.frame.t_ms` 是帧**送出**时刻；
+- `vlm.state.t_ms` 是 state head **推理完成**时刻（n 帧输入 → 1 份结论，天然
+  滞后源帧）；
+- `vlm.desc.t_ms` 是 Omni 描述**生成完成**时刻（`OmniDescription.t` 采样轴
+  `*1000//16000` 换算），且 desc 所用画面是 Omni 的 pending 帧——真正随音频进
+  KV 之前可能已被更新的帧替换。
+
+实时叠加时画面帧 t 显示的却是「上一时刻画面」的结论，迟到结论也会提前出现。
+解法：会话内每条 `vlm.frame` 带自增 `frame_id`，state/desc 带产出它的**源帧
+id(s)**；客户端全量采集，结束后按帧时间轴对齐渲染。
+
+### E.2 服务端配对机制（全部 debug-only）
+
+**帧身份**（`orchestrator/session.py`）
+- `_vlm_frame_seq` 自增；`_emit_vlm_frame_debug` 开启时下发 `vlm.frame` 并返回
+  该 id，关闭时直接 `return None`；各调用点（`_feed_state_frame` /
+  `_feed_vlm_with_box` / `on_video_omni` / `_maybe_feed_omni`）只在
+  `fid is not None` 时才做下面的旁表登记。
+
+**state 链**（`orchestrator/omni/client.py`）
+- `note_state_frame_id(fid)`：`vlm.frame(kind=state)` 下发时把 id 追加到
+  `_frame_id_history`（与 `_frame_history` 平行、同截断到 8 帧）；
+- `recent_frames_id(n)`：取 n 帧输入对应的 id；两表长度不一致（历史被截断）
+  时返回 `[]` —— **宁缺不错配**；
+- `_run_state` 在 debug 开启时把 `recent_frames_id(client.n_frames)` 传入
+  `OmniState.source_frame_ids`，`downstream._on_state` 透传到 `vlm.state`。
+  state 的源帧时刻取 `source_frame_ids[-1]`（n 帧输入里最新一帧）。
+
+**desc 链**
+- `note_pending_frame_id(fid)`：`vlm.frame(kind=omni)` 下发时记录到
+  `OmniClient._pending_frame_id`（与 `_pending_frame` 同步）；
+- `OmniClient._send` 只有**真正消费** pending 帧（随音频块发出）时才把
+  `_pending_frame_id` 转入 `_last_sent_frame_id` 并清空 pending——中途被替换
+  的帧不算源帧；
+- `session._do_describe` 起描述时（debug 开启才）捕获
+  `omni._last_sent_frame_id` 存入 `_desc_source_frame_id`；
+- 四处失效清零，保证 tag 与文本一一对应：`take_omni_stage` 空 stage（该拍是
+  对话回复非描述）、`_release_desc_attempt`（尝试释放）、`_desc_loop` 超时
+  丢弃、`take_omni_desc_source_frame_id()` 读后即清；
+- `main.py` response.done 接受描述时 debug 开启才调用
+  `take_omni_desc_source_frame_id()` 取源帧 id 放进
+  `OmniDescription.source_frame_id`，`downstream._on_vlm_description` 透传到
+  `vlm.desc`。
+
+**协议**（`orchestrator/protocol.py`、`orchestrator/downstream/interface.py`）
+- `VlmFrameDisplay.frame_id`、`VlmStateDisplay.source_frame_ids`、
+  `VlmDescDisplay.source_frame_id`、`OmniState.source_frame_ids`、
+  `OmniDescription.source_frame_id` 均为 dataclass **尾部带缺省值**的追加字段；
+  `to_json` 跳 `None`、空列表正常序列化，debug 关闭时消息形态与旧版一致。
+
+### E.3 非 debug 零影响
+
+- 帧 id 分配在 `_emit_vlm_frame_debug` 内部，关闭即 `return None`，所有
+  `note_*` / 捕获 / 清零调用点都以 `fid is not None` 或 `_vlm_debug` 为闸门；
+- 新字段全部带缺省值，非 debug 路径不写不读，下游回调
+  `_emit_vlm_state/_emit_vlm_desc` 以缺省参数透传；
+- 不改任何既有函数签名与 IC / Agent / 音频-视频主循环时序。
+
+### E.4 客户端采集（`vlm_replay.py`）
+
+- `VlmReplayClient` 新增三份会话日志：`frame_log`
+  （`(frame_id, t_ms, kind, path)`，按收到顺序）、`state_log`、`desc_log`；
+- `vlm.frame` 的 jpeg **不落内存**：写临时目录
+  （`tempfile.mkdtemp(prefix="vlm_replay_frames_")`），内存只留索引；结束
+  渲染后 `cleanup_frames()` 整目录删除；
+- `--mode vlm` 不再创建 `VlmFrameWindow`（无实时窗口），`finally` 收尾后由
+  `_render_aligned` 起离线渲染：缺 `--video` 或信息栏不可用则跳过；全程无帧
+  明确告警；渲染异常打印并计入退出码；成功打印
+  `对齐渲染 N 帧（Xs） → out.mp4；已 mux 原音频` 等统计；
+- `VlmInfoBar.compose` 新增显式参数 `state_msg` / `desc_msg` / `jev_empty` /
+  `desc_empty`，缺省为模块哨兵 `_FROM_CLIENT`（未显式传时仍从 client 取最新
+  值——`--mode face` 实时语义不变）；渲染器逐帧传当行生效结论，缺显示
+  「JEV/DESC: (尚无对应结果)」；
+- `VlmFrameWindow._ensure_writer` 改用 `vlm_aligned.build_ffmpeg_cmd`，实时
+  写盘与离线渲染共用同一条 ffmpeg 参数。
+
+### E.5 对齐渲染（`vlm_aligned.py`，新增）
+
+- `build_frame_index(frame_log)` → `(frame_by_id, timeline)`：时间轴按
+  `t_ms` 排序去重，同 `t_ms` 优先 `kind="state"` 的画面；`frame_by_id` 保留
+  全部 id（desc 的源帧恰为 omni 时仍可解析）；
+- `build_aligned_timeline`：**hold-forward**——时间轴帧 F(t) 在
+  `源帧时刻 ≤ t` 的事件里取 `(完成时刻, 日志序号)` 最大的一份结论；结论绝不
+  早于源帧出现，无新结论沿用上一份；迟到的完成事件仍挂回其源帧时刻生效；同
+  源帧多份结论后完成的覆盖。缺 `source_*` 或源帧 id 不在 `vlm.frame` 里的事
+  件进 `unpaired` 并告警条数；
+- `has_pairing_tags`：state/desc 日志均无配对字段（旧服务端）→
+  `RuntimeError` 提示升级，不静默错位回放；
+- `should_mux_audio`：对齐时间轴时长与原片音频差 ≤ `AUDIO_MUX_TOL_S`（2s）
+  才把原音频 mux 进 mp4，否则输出静音 mp4 并告警；
+- `AlignedVlmRenderer.render`：逐行 解码 jpeg → `info_bar.compose` 叠当行
+  结论 → `build_ffmpeg_cmd`（rawvideo bgr24 管道 → libx264，可选 mux 原音频）
+  写 `--save-video`，`--show` 时同步 cv2 出窗（ESC 退出）；返回
+  `{frames, dropped, duration_s, unpaired, muxed, out_path}`。
+
+### E.6 改动文件（本次增量）
+
+- 新增：`vlm_aligned.py`
+- 修改：`orchestrator/protocol.py`、`orchestrator/downstream/interface.py`、
+  `orchestrator/omni/client.py`、`orchestrator/session.py`、
+  `orchestrator/main.py`、`orchestrator/interaction/downstream.py`、
+  `vlm_replay.py`、`orchestrator/tests/test_vlm_debug_messages.py`、
+  `orchestrator/tests/test_vlm_replay.py`
+
+### E.7 回滚与验证
+
+- 回滚：服务端增量全部是「带缺省值的字段 + debug 闸门」，`vlm_debug` 关闭即
+  回到增量前行为；回退 `vlm_replay.py` 并删除 `vlm_aligned.py` 即恢复 B.2 的
+  实时播放语义；
+- 离线单测：`test_vlm_debug_messages`（配对字段透传 / 滞回与清零 / 开关闸门）、
+  `test_vlm_replay`（CLI 采集缺省、三份日志、compose 显式消息、信息栏合成）
+  通过；`test_vlm_box_draw` / `test_ic_state_passthrough` 回归不变；
+- 端到端（104，待跑）：`python vlm_replay.py --video s-xxx-raw.mkv
+  --save-video out_aligned.mp4`（`--mode vlm` 为缺省）确认信息栏 JEV / 描述
+  **不早于其源帧出现**、迟到结论不提前；旧服务端连接时明确报错而非错位回放；
+  `--mode face` 行为与 B.2 一致。

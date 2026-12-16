@@ -416,6 +416,7 @@ class VlmStateDisplay:
     confidence: Dict[str, Any] = field(default_factory=dict)
     latency_ms: int = 0
     model: str = ""
+    source_frame_ids: List[int] = field(default_factory=list)
     type: Literal["vlm.state"] = "vlm.state"
 
 
@@ -425,6 +426,7 @@ class VlmDescDisplay:
     t_ms: int = 0
     stage: str = ""
     text: str = ""
+    source_frame_id: Optional[int] = None
     type: Literal["vlm.desc"] = "vlm.desc"
 
 
@@ -434,6 +436,7 @@ class VlmFrameDisplay:
     t_ms: int = 0
     kind: str = "state"
     jpeg_base64: str = ""
+    frame_id: Optional[int] = None
     type: Literal["vlm.frame"] = "vlm.frame"
 
 

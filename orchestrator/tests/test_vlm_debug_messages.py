@@ -76,7 +76,8 @@ def test_downstream_callbacks() -> None:
         OmniDescription(t=16000, stage="full", text="ENV: 展厅"))
     check(len(desc_calls) == 1, "接受描述触发一次回调")
     check(desc_calls[0] == {
-        "t_ms": 1000, "stage": "full", "text": "ENV: 展厅"},
+        "t_ms": 1000, "stage": "full", "text": "ENV: 展厅",
+        "source_frame_id": None},
         f"desc 回调参数（实际 {desc_calls[0]}）")
 
     d._on_vlm_description(

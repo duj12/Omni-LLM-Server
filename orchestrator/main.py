@@ -376,8 +376,18 @@ async def build_session(sid: str, cfg: Settings, send_to_client,
                 except TypeError:
                     stage = take() if take is not None else ""
                 if stage:
+                    src = None
+                    if getattr(sess, "_vlm_debug", False):
+                        take_src = getattr(
+                            sess, "take_omni_desc_source_frame_id", None)
+                        if callable(take_src):
+                            try:
+                                src = take_src()
+                            except Exception:  # noqa: BLE001
+                                src = None
                     sess.post_downstream(OmniDescription(
                         t=now, stage=stage, text=text, response_id=response_id,
+                        source_frame_id=src,
                     ))
                 else:
                     sess.post_downstream(OmniResponseDone(
