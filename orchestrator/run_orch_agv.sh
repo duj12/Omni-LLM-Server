@@ -215,8 +215,12 @@ export ORCH_STATE_INTERVAL_S="${ORCH_STATE_INTERVAL_S:-1}"
 export ORCH_STATE_STAGE="${ORCH_STATE_STAGE:-full}"
 # 超时即丢弃本轮 state（文本那条不受影响）。0.8s ≈ 目标 P95 的 1.6 倍。
 export ORCH_STATE_TIMEOUT_S="${ORCH_STATE_TIMEOUT_S:-0.8}"
-# 送给 state head 的帧数（2 = 当前 + 1s 前，显著改善动作/运动/duration）
-export ORCH_STATE_N_FRAMES="${ORCH_STATE_N_FRAMES:-2}"
+# 送给 state head 的帧数（缺省跟 fps 自动：int(fps)+1，铺满 1s 时间轴
+# —— fps=2 → 3 帧；显式给值才锁死）
+export ORCH_STATE_N_FRAMES="${ORCH_STATE_N_FRAMES:-}"
+# 帧距的倒数，随请求发给 state head（Flide 按 1/fps 给 video 帧打时间戳，
+# 供帧间隔也由它推导。1.0 = 旧的 1fps 行为；须与 replay --omni-fps 配对）
+export ORCH_STATE_FPS="${ORCH_STATE_FPS:-2.0}"
 # 发前把帧长边缩到多少像素（显存/延迟的主要旋钮之一）
 export ORCH_STATE_MAX_PX="${ORCH_STATE_MAX_PX:-640}"
 # 渲染成 `label(0.82)` 形态（0 = 只出标签）
@@ -231,7 +235,7 @@ export ORCH_TEXT_SHORT="${ORCH_TEXT_SHORT:-1}"
 export ORCH_TEXT_DESC_ONLY="${ORCH_TEXT_DESC_ONLY:-1}"
 # desc-only 的硬截断（两行关键词约 20~30 token）。
 export ORCH_OMNI_DESC_ONLY_MAX_NEW_TOKENS="${ORCH_OMNI_DESC_ONLY_MAX_NEW_TOKENS:-32}"
-# 槽位白名单：**默认空 = 问全套 16 题**（schema 对齐后的形态）。
+# 槽位白名单：**默认空 = 问全套 14 题**（schema 对齐后的形态）。
 # 空 / all / * = 全量；非空只作回滚用，例如
 #   ORCH_STATE_SLOTS=attn.gaze,beh.activity,rel.person_count,rel.interaction
 # ⚠️ 必须与 state head 容器一致（不一致 = 有槽位没人答）。
@@ -287,8 +291,8 @@ echo "  ASR 分句        = VAD 尾静音 ${ORCH_ASR_VAD_TAIL_SIL}ms / TurnSense
 echo "  ASR 感知        = $ORCH_ASR_PERCEPTION（0=只出基础 5 键）" >&2
 echo "  AEC 感知        = $ORCH_AEC_PERCEPTION（snr/突发噪声来源：off=AEC 关 / shadow=只记日志 / apply=覆盖 ASR）" >&2
 if [ "$ORCH_STATE_HEAD" = "1" ]; then
-  echo "  state head      = $ORCH_STATE_URL（超时 ${ORCH_STATE_TIMEOUT_S}s，${ORCH_STATE_N_FRAMES} 帧，节拍 ${ORCH_STATE_INTERVAL_S}s，stage=$ORCH_STATE_STAGE）" >&2
-  echo "  E2 槽位白名单   = ${ORCH_STATE_SLOTS:-（空 = 全量 16 题）}" >&2
+  echo "  state head      = $ORCH_STATE_URL（超时 ${ORCH_STATE_TIMEOUT_S}s，${ORCH_STATE_N_FRAMES:-跟fps自动} 帧 @${ORCH_STATE_FPS}fps，节拍 ${ORCH_STATE_INTERVAL_S}s，stage=$ORCH_STATE_STAGE）" >&2
+  echo "  E2 槽位白名单   = ${ORCH_STATE_SLOTS:-（空 = 全量 14 题）}" >&2
   echo "  文本侧          = desc-only=$ORCH_TEXT_DESC_ONLY（两行描述，上限 ${ORCH_OMNI_DESC_ONLY_MAX_NEW_TOKENS} token）" >&2
 else
   echo "  state head      = 关（纯文本 E0 状态）" >&2

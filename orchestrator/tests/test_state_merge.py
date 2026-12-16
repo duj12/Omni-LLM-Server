@@ -340,6 +340,62 @@ def t_state_client() -> None:
         check(out is not None and cap.body.get("slots") == want,
               f"slots={raw!r} ⇒ 请求体 slots={cap.body.get('slots')}（期望 {want}）")
 
+    # fps **恒发**：漏发 = 服务端按 1s 解读 0.5s 间距的画面（motion 静默
+    # 偏差 2 倍），请求照样成功不报错 —— 这是本改动最阴险的失败模式。
+    # 缺省用例锁 2026-12-16 起的代码默认 2.0（回滚须显式 ORCH_STATE_FPS=1.0）。
+    for fps_kw, want in (({"fps": 2.0}, 2.0), ({}, 2.0)):
+        cc = StateClient("http://127.0.0.1:1", **fps_kw)
+        cap = _Cap()
+        cc._client = cap
+        asyncio.run(cc.post_state(["AAAA"], stage="turn"))
+        check(cap.body.get("fps") == want,
+              f"构造 fps={fps_kw} ⇒ 请求体 fps={cap.body.get('fps')}（期望 {want}）")
+
+    # 帧数缺省（None）跟 fps 自动：int(round(fps))+1，铺满 1s 时间轴
+    # （fps=1 → 2 帧、fps=2 → 3 帧）；显式 n_frames 锁死，0 被钳成 1。
+    for kw, want in (({"fps": 1.0}, 2), ({}, 3),
+                     ({"fps": 1.0, "n_frames": None}, 2),
+                     ({"fps": 1.0, "n_frames": 2}, 2),
+                     ({"n_frames": 0}, 1)):
+        cc = StateClient("http://127.0.0.1:1", **kw)
+        check(cc.n_frames == want,
+              f"构造 {kw} ⇒ n_frames={cc.n_frames}（期望 {want}）")
+
+
+def t_frame_history() -> None:
+    print("\n[7.5] OmniClient 帧历史：offer_state_frame 入史 / 容量 / 与 Omni 主流解耦")
+    try:
+        from orchestrator.omni.client import OmniClient
+    except Exception as exc:  # noqa: BLE001
+        print(f"  [SKIP] 本机 import 不到 OmniClient（{exc}）")
+        return
+    import base64 as _b64
+
+    oc = OmniClient("http://127.0.0.1:1")
+    check(oc.last_state_frame_at is None, "初始：没有供帧时刻")
+    check(oc.recent_frames_b64(3) == [], "初始：帧历史为空")
+
+    # 10 帧进 8 容量：最老的两帧被截掉，序保持旧→新
+    for i in range(10):
+        oc.offer_state_frame(b"f%d" % i)
+    hist = oc.recent_frames_b64(8)
+    check(len(hist) == 8, f"供 10 帧 ⇒ 历史只留 8 帧：{len(hist)}")
+    check(hist[0] == _b64.b64encode(b"f2").decode()
+          and hist[-1] == _b64.b64encode(b"f9").decode(),
+          "序为旧→新，最老两帧（f0/f1）已截掉")
+    check(oc.last_state_frame_at is not None
+          and oc.last_state_frame_at <= time.monotonic(),
+          "供帧推进 last_state_frame_at（state 循环的新帧判定）")
+
+    # Omni 主流（offer_frame → _pending_frame）与帧历史互不干扰：
+    # last_frame_at 的"已进 KV"语义只有 _send 能推进，offer 动不了它
+    before = list(oc._frame_history)
+    oc.offer_frame(b"omni")
+    check(oc._pending_frame == _b64.b64encode(b"omni").decode(),
+          "offer_frame 只登记待发帧")
+    check(oc._frame_history == before and oc.last_frame_at is None,
+          "offer_frame 不入史、不推进 last_frame_at（描述链闸语义不变）")
+
 
 def t_slots() -> None:
     print("\n[8] 槽位白名单：裁剪 / 半份键拼接 / 情绪不被空值冲掉")
@@ -524,13 +580,12 @@ def t_state_head_contract() -> None:
 
     full = build_questions(stage="full")
     turn = build_questions(stage="turn")
-    check(len(full) == 16, f"full = 16 问（§3 全枚举槽位）：{len(full)}")
-    check(len(turn) == 15 and "env.scene" not in turn,
-          f"turn = 15 问、不含 env.scene：{len(turn)}")
+    check(len(full) == 14, f"full = 14 问（§3 全枚举槽位）：{len(full)}")
+    check(len(turn) == 13 and "env.scene" not in turn,
+          f"turn = 13 问、不含 env.scene：{len(turn)}")
     check("act.type" in full and "env.scene" in full, "act.type / env.scene 都在 full 里")
-    check(not any(q.split(".")[0] == "act" and q not in ("act.type", "act.count")
-                  for q in full),
-          "不再按动作类别拆 noul（没有 act.nod / act.wave …）")
+    check(not any(q.split(".")[0] == "act" and q != "act.type" for q in full),
+          "不再按动作类别拆 noul（没有 act.nod / act.wave …），act.count 已下线")
     check(set(full["act.type"]["criteria"]) == {
         "nod", "shake_head", "wave", "point", "thumbs_up", "raise_hand",
         "clap", "hand_over_object", "other", "none"},
@@ -540,11 +595,10 @@ def t_state_head_contract() -> None:
 
     base = {"person_visible": {"type": "noul", "noul": 0.92}}
 
-    def _act(choice: str, p: float = 0.8, count: float = 0.0) -> dict:
+    def _act(choice: str, p: float = 0.8) -> dict:
         return {**base,
                 "act.type": {"type": "choice", "choice": choice,
-                             "probabilities": {choice: p}},
-                "act.count": {"type": "score", "score": count}}
+                             "probabilities": {choice: p}}}
 
     out = assemble(_act("none", 0.9), stage="full", has_scene=True)
     check(out["ACTION"]["events"] == [],
@@ -552,8 +606,8 @@ def t_state_head_contract() -> None:
 
     out = assemble(_act("nod", 0.8), stage="full", has_scene=True)
     check(out["ACTION"]["events"] == [
-        {"type": "nod", "count": 1, "confidence": 0.8}],
-        f"nod p=0.8 ⇒ 单条事件：{out['ACTION']['events']}")
+        {"type": "nod", "count": None, "confidence": 0.8}],
+        f"nod p=0.8 ⇒ 单条事件（count 恒 None，act.count 题已下线）：{out['ACTION']['events']}")
     check(len(out["ACTION"]["events"]) == 1, "一拍最多 1 条事件")
 
     out = assemble(_act("nod", 0.4), stage="full", has_scene=True, action_p=0.5)
@@ -573,7 +627,7 @@ def t_state_head_contract() -> None:
 
     # 白名单裁剪：人不见的整份 null 不裁（§5.1 门控读数要原样回编排侧）
     from state_head.assemble import project_slots
-    cut = project_slots(out, {"act.type", "act.count"})
+    cut = project_slots(out, {"act.type"})
     check((cut.get("ACTION") or {}).get("events", "missing") is None,
           "人不见 ⇒ project_slots 不裁，ACTION.events=null 原样保留")
 
@@ -586,6 +640,7 @@ def main() -> int:
     t_merge_text()
     t_publish_vision()
     t_state_client()
+    t_frame_history()
     t_slots()
     t_hysteresis()
     t_desc_only_parse()

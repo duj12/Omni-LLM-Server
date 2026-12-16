@@ -30,7 +30,7 @@ Qwen3-Omni **不退休**：它继续负责必须用自由文本表达的槽位
 {
   "frames_b64": ["<裸 base64 或 data URL>", "<1 秒前那帧>"],  // 2 帧走 video，1 帧走 image
   "fps": 1.0,
-  "stage": "turn",          // turn=15 问 / full=16 问（多 env.scene）
+  "stage": "turn",          // turn=13 问 / full=14 问（多 env.scene）
   "tier2": false,           // 已作废的空操作（动作合并成 act.type 一题）
   "session_id": "abc"       // 只用于"同会话不重复打"，跨会话完全并发
 }
@@ -41,13 +41,13 @@ Qwen3-Omni **不退休**：它继续负责必须用自由文本表达的槽位
   "schema_version": "2.1",
   "state": { "ATTENTION": {"orientation": {"label": "facing_camera", "confidence": 0.71},
                            "gaze": {...}},
-             "ACTION": {"events": [{"type": "nod", "count": 2, "confidence": 0.83}]},
+             "ACTION": {"events": [{"type": "nod", "count": null, "confidence": 0.83}]},
              "EMOTION": {"label": {...}, "visual": {...}, "conflict": null},
              "FEATURE": {"appearance": null, "accessories": []},
              "BEHAVIOR": {...}, "RELATION": {...}, "ENV": {...}, "POSITION": {...} },
   "confidence": {"ATTENTION.orientation": 0.71, "ACTION.events[0]": 0.83, ...},
   "latency_ms": 312, "model": "OneJev1.6-0.8B", "backend": "onejev",
-  "stage": "turn", "n_questions": 16
+  "stage": "turn", "n_questions": 14
 }
 ```
 
@@ -63,9 +63,8 @@ Qwen3-Omni **不退休**：它继续负责必须用自由文本表达的槽位
 | `person_visible` | 非 schema 字段：§5.1 `null` / `[]` 的门控 |
 | `attn.orientation` / `attn.gaze` | `ATTENTION` |
 | `act.type` | `ACTION.events[].type` —— **一个 10 选 1**（8 类 + `other` + `none`） |
-| `act.count` | `ACTION.events[].count` |
 | `emo.visual` | `EMOTION.visual`（`label` / `conflict` 由编排侧晚融合） |
-| `beh.posture` / `motion` / `activity` / `duration` | `BEHAVIOR` |
+| `beh.posture` / `motion` / `activity` | `BEHAVIOR`（`duration_s` 恒 `null`：时长题已下线） |
 | `rel.person_count` / `interaction` / `target` | `RELATION` |
 | `env.scene` / `env.lighting` | `ENV`（`objects` 是自由文本） |
 | `pos.region` | `POSITION.region`（`relative_positions` 是自由文本） |
@@ -108,7 +107,7 @@ k=12 时 0.5 会被放大成 0.45→0.45 但 0.9 会放大成 0.89→0.89… 总
 | `STATE_ACTION_MAX_EVENTS` | `2` | `events[]` 最多几条 |
 | `STATE_ENUM_MIN_CONF` | `0.0` | 低于此值退 `unknown`（默认不拦，按实测调） |
 | `STATE_TIER2` | `0` | **已作废**（动作合并成 `act.type` 一题后不再按长尾裁剪；参数留着兼容） |
-| `STATE_SLOTS` | 空 | **槽位白名单默认值**（逗号分隔题集 id）。空/`all`/`*` = 问全套（15~16 问）；非空只问这几项，`person_visible` 永远问。编排侧每次请求都带 `slots`（来自 `ORCH_STATE_SLOTS`）**以请求为准**，这个 env 只对不带 `slots` 的调用方（curl/bench）生效 |
+| `STATE_SLOTS` | 空 | **槽位白名单默认值**（逗号分隔题集 id）。空/`all`/`*` = 问全套（13~14 问）；非空只问这几项，`person_visible` 永远问。编排侧每次请求都带 `slots`（来自 `ORCH_STATE_SLOTS`）**以请求为准**，这个 env 只对不带 `slots` 的调用方（curl/bench）生效 |
 | `STATE_INCLUDE_LIGHTING` | `1` | 是否问 `env.lighting` |
 | `STATE_WARMUP` | `1` | 启动后台预热（不阻塞 `/health`） |
 | `STATE_REPLICAS` | `1` | entypoint 起几个 flide（端口 22521+i） |

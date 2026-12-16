@@ -264,9 +264,17 @@ class OrchestratorSession:
         self._state_inflight = False
         self._state_inflight_at = 0.0
         self._state_last_done_at = 0.0
-        #: 上一次请求时 `omni.last_frame_at` 的值 —— 帧没更新就跳过（1s
-        #: 内重跑同一对帧只是白烧 GPU）。
+        #: 上一次请求时 `omni.last_state_frame_at` 的值 —— 帧没更新就跳过
+        #: （interval 内重跑同一对帧只是白烧 GPU）。
         self._state_last_frame_at: Any = _NO_FRAME_CLOCK
+        #: state head 的帧历史供帧率 —— 也是随请求发给服务端的 `fps` 字段。
+        #: 旁路供帧间隔由它推导（1000/fps 毫秒），"实际帧距"与"声明 fps"
+        #: 天然一致（错配 = motion 判断静默偏差，见 `omni_state_fps`）。
+        self._state_fps = max(1.0, float(
+            config.get("omni_state_fps", 2.0) or 2.0))
+        self._state_feed_ms = int(round(1000.0 / self._state_fps))
+        #: 上一次旁路供帧的会话时刻（毫秒，帧自己的时间轴）。
+        self._last_state_ms: int = -self._state_feed_ms
         from .omni.state_schema import parse_slots
         _slots_raw = str(config.get("omni_state_slots", "") or "")
         if self._desc_only and parse_slots(_slots_raw):
@@ -281,18 +289,21 @@ class OrchestratorSession:
             self._state_client = StateClient(
                 config.get("omni_state_url", "http://127.0.0.1:22520"),
                 timeout_s=float(config.get("omni_state_timeout_s", 0.8) or 0.8),
-                n_frames=int(config.get("omni_state_n_frames", 2) or 2),
+                n_frames=config.get("omni_state_n_frames"),
                 max_px=int(config.get("omni_state_max_px", 640) or 0),
                 fail_threshold=int(config.get("omni_state_fail_threshold", 5) or 5),
                 cooldown_s=float(config.get("omni_state_cooldown_s", 30.0) or 30.0),
                 # 白名单**每次请求都带给服务端**（见 `StateClient.slots`）：
                 # 只有编排侧知道"文本省掉了哪几项"，服务端照它问即可。
                 slots=_slots_raw,
+
+                fps=self._state_fps,
             )
             logger.info("[%s] state head 已启用（%s，超时 %.2fs，%d 帧，"
-                        "节拍 %s，stage=%s，槽位=%s）",
+                        "fps=%.1f（供帧 %dms），节拍 %s，stage=%s，槽位=%s）",
                         self.session_id, self._state_client.url,
                         self._state_client.timeout_s, self._state_client.n_frames,
+                        self._state_fps, self._state_feed_ms,
                         ("%.2fs" % self._state_interval
                          if self._state_interval > 0 else "跟随文本"),
                         self._state_stage,
@@ -1635,9 +1646,27 @@ class OrchestratorSession:
             self._dump_omni.append((int(self.clock.now() * 1000 // SR), jpeg))
         if self.omni is not None:
             self.omni.offer_frame(jpeg)
+        # replay 只有这一路：state 帧历史的旁路供帧也要接上
+        # （replay 按自身 `--omni-fps` 发帧，须与 ORCH_STATE_FPS 配对，
+        # 见 docs/jev-state-changes-2026-12-15.md §5）
+        self._feed_state_frame(jpeg, int(self.clock.now() * 1000 // SR))
 
     #: Omni 抽帧间隔（毫秒）—— 与旧前端 `frameCounter === 0`（10 块 = 1s）同义
     OMNI_INTERVAL_MS = 1000
+
+    def _feed_state_frame(self, jpeg: bytes, now_ms: int) -> None:
+        """state head 的旁路供帧：按 1000/fps 间隔直接进帧历史。
+
+        与 Omni 主流的 1s 节拍互不干扰：这条路径**不进 Omni KV**（fps=2 时
+        一半的帧 Omni 没见过，可比性以 1s 档帧为交集）。state head 关闭时
+        直接返回 —— 帧历史没有别的读者，关着就不该有开销。
+        """
+        if self._state_client is None or self.omni is None:
+            return
+        if now_ms - self._last_state_ms < self._state_feed_ms:
+            return
+        self._last_state_ms = now_ms
+        self.omni.offer_state_frame(jpeg)
 
     def _maybe_feed_omni(self, jpeg: bytes, now_ms: int) -> None:
         """按 1s 边界把**同一份字节**转给 OmniLLM。
@@ -1648,6 +1677,9 @@ class OrchestratorSession:
         """
         if self.omni is None or not self._omni_vision:
             return
+        # 500ms/fps 档旁路（state 帧历史）**必须**排在 1s 闸的 early-return
+        # 之前，否则 1s 边界之间的帧进不了历史
+        self._feed_state_frame(jpeg, now_ms)
         if now_ms - self._last_omni_ms < self.OMNI_INTERVAL_MS:
             return
         self._last_omni_ms = now_ms
@@ -2929,8 +2961,9 @@ class OrchestratorSession:
         * **永不抛** —— `StateClient.post_state` 已经把异常吃干净了，这里
           只兜住"帧访问器是测试替身"这类 AttributeError；
         * **不阻塞任何东西** —— 由 `_do_describe` 起成独立 task；
-        * **拿到的是"已进 KV 的帧"** —— 与 OmniLLM 看的是同一张画面，
-          两条链的结论才可比（见 `OmniClient.recent_frames_b64`）。
+        * **拿到的是帧历史的帧** —— fps=2 时一半的帧 Omni 没见过（旁路
+          供帧，见 `_feed_state_frame`）；两条链结论的可比性以 1s 档帧为
+          交集（见 `OmniClient._frame_history` 的说明）。
         """
         from .downstream.interface import OmniState
 
@@ -3023,8 +3056,9 @@ class OrchestratorSession:
         ## 判据
 
         依次是：没启用 / 关了 → 跳过；在途未超时 → 跳过；距上一拍结束不够
-        `interval` → 跳过；**`omni.last_frame_at` 没变** → 跳过（帧是跟着
-        1s 音频块发的，1s 内重跑同一对帧只是白烧 GPU）；否则跑一次。
+        `interval` → 跳过；**`omni.last_state_frame_at` 没变** → 跳过（帧是
+        按 1000/fps 供进历史的，interval 内重跑同一组帧只是白烧 GPU）；
+        否则跑一次。
         最后一拍失败不会让循环停 —— `_run_state` 永不抛。
         """
         stale_s = max(5.0, self._state_interval * 3)
@@ -3046,14 +3080,15 @@ class OrchestratorSession:
                 self._state_last_done_at = now
             if now - self._state_last_done_at < self._state_interval:
                 continue
-            frame_at = getattr(self.omni, "last_frame_at", _NO_FRAME_CLOCK)
+            frame_at = getattr(self.omni, "last_state_frame_at", _NO_FRAME_CLOCK)
             if frame_at is not _NO_FRAME_CLOCK:
                 if frame_at is not None and frame_at == self._state_last_frame_at:
-                    # 没有新帧：重跑同一对帧既不会变好，还占着共享 GPU0
+                    # 没有新帧：重跑同一组帧既不会变好，还占着共享 GPU0
                     continue
                 self._state_last_frame_at = frame_at
             self._state_inflight = True
             self._state_inflight_at = now
+
             try:
                 await self._run_state(self._state_stage)
             finally:

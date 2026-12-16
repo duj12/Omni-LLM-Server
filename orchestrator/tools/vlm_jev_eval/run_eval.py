@@ -50,6 +50,10 @@ def _parse_args() -> argparse.Namespace:
     ap.add_argument("--state-slots", default="",
                     help="传给 state head 的槽位白名单（空 = 全套，复刻 "
                          "ORCH_STATE_SLOTS 时填 attn.gaze,beh.activity,...）")
+    ap.add_argument("--state-fps", type=float, default=1.0,
+                    help="随请求发给 state head 的 fps（1/fps = 帧距）")
+    ap.add_argument("--state-n-frames", type=int, default=2,
+                    help="state 请求带几帧（2Hz 提频部署配 3）")
     ap.add_argument("--no-metrics", action="store_true")
     return ap.parse_args()
 
@@ -124,7 +128,8 @@ async def main_async(args) -> int:
     async def worker(idx: int) -> None:
         slots = [s.strip() for s in args.state_slots.split(",") if s.strip()]
         w = Worker(args.omni_url, args.state_url, args.reconnect_every,
-                   state_slots=slots)
+                   state_slots=slots, state_fps=args.state_fps,
+                   state_n_frames=args.state_n_frames)
         await w.open()
         try:
             while True:
