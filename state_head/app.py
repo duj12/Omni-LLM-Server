@@ -28,7 +28,7 @@
       "state": { ...E2 §4.3... },
       "confidence": {"ATTENTION.orientation": 0.71, ...},
       "latency_ms": 312, "model": "OneJev1.6-0.8B",
-      "backend": "onejev", "stage": "turn", "n_questions": 15
+      "backend": "onejev", "stage": "turn", "n_questions": 13
     }
 
 ## 为什么 ``transcript`` / ``asr_emotion`` 收下却不用

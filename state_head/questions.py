@@ -17,9 +17,6 @@
 
 ``ACTION.events[].type`` 用**一个多选一的 choice**（``act.type``）回答，
 不是每类一个 ``noul``：schema 里它是单值枚举，一次只需判断是哪一个。
-
-``score`` 型问题返回的是**期望档位**（0..n-1 的浮点），不是概率向量，
-所以 ``count`` / ``duration_s`` 这类数值槽位用它；``choice`` 才有逐选项概率。
 """
 from __future__ import annotations
 
@@ -176,19 +173,6 @@ POSITION_REGION: Dict[str, str] = {
     "unknown": "无法判断",
 }
 
-#: ``act.count`` 的 ``score`` 档位 —— 索引即期望档位，``assemble`` 按
-#: ``1 + round(expected)`` 折算成整数次数并夹到 ``[1, 4]``。
-ACTION_COUNT_LEVELS: List[str] = ["1 次", "2 次", "3 次", "4 次及以上"]
-
-#: ``beh.duration`` 的 ``score`` 档位 —— 折算表见 ``assemble.DURATION_SECONDS``。
-BEHAVIOR_DURATION_LEVELS: List[str] = [
-    "不到 2 秒",
-    "2 到 5 秒",
-    "6 到 10 秒",
-    "超过 10 秒",
-]
-
-
 # --------------------------------------------------------------------------- #
 #  题集装配
 # --------------------------------------------------------------------------- #
@@ -201,17 +185,13 @@ def _noul(instructions: str) -> Dict[str, Any]:
     return {"type": "noul", "instructions": instructions}
 
 
-def _score(instructions: str, levels: List[str]) -> Dict[str, Any]:
-    return {"type": "score", "instructions": instructions, "criteria": list(levels)}
-
-
 def build_questions(stage: str = "turn", tier2: bool = False,
                     include_lighting: bool = True,
                     include_scene: bool = None,
                     slots=None) -> Dict[str, Dict[str, Any]]:
     """组装本轮题集。
 
-    ``stage="turn"`` = 15 问（不含 ``env.scene``），``"full"`` = 16 问。
+    ``stage="turn"`` = 13 问（不含 ``env.scene``），``"full"`` = 14 问。
     题数是延迟的主旋钮，全部由 env 控制、不改代码：
 
     * ``include_scene`` —— 默认 ``stage == "full"``（场景类型是静态的，
@@ -221,8 +201,8 @@ def build_questions(stage: str = "turn", tier2: bool = False,
       动作合并成 ``act.type`` 一题后，长尾动作天然在选项里）；
     * ``slots`` —— **槽位白名单**（``STATE_SLOTS``）：非空时只问这些 id。
       ``person_visible`` **永远问**（它是 ``null`` / ``[]`` 的门控，裁掉就把
-      空值语义丢了）。``act.*`` 是通配写法，命中即保留 ``act.type`` 与
-      ``act.count``。白名单越短延迟越低；**部署默认是空**（问全套，
+      空值语义丢了）。``act.*`` 是通配写法，命中即保留 ``act.type``。
+      白名单越短延迟越低；**部署默认是空**（问全套，
       schema §3 的枚举槽位全由 Jev 答），非空只作回滚用。
 
     返回**有序** dict（``dict`` 自 3.7 起保序），组装侧按同一顺序遍历。
@@ -244,15 +224,12 @@ def build_questions(stage: str = "turn", tier2: bool = False,
         "主要人物的视线落在哪里？朝向正对镜头不代表在注视镜头。",
         ATTENTION_GAZE)
 
-    # ---- 2. ACTION（一个 10 选 1，次数用一个 score）------------------- #
+    # ---- 2. ACTION（一个 10 选 1）------------------------------------- #
     q["act.type"] = _choice(
         f"{ACTION_WINDOW_HINT}，画面里的人物做了下面哪一个动作？"
         "只选一个最明显的；动作在生成时已经结束、但落在观测窗口内也算。"
         "这段时间没有明显动作就选 none；有明显动作但不属于前八类才选 other。",
         ACTION_TYPES)
-    q["act.count"] = _score(
-        "刚才出现的主要动作一共重复了几次？",
-        ACTION_COUNT_LEVELS)
 
     # ---- 3. EMOTION（**纯视觉**；语音侧在编排侧晚融合）---------------- #
     #
@@ -274,9 +251,6 @@ def build_questions(stage: str = "turn", tier2: bool = False,
     q["beh.activity"] = _choice(
         "人物当前在进行什么持续活动？只在活动明确且持续时选择，短时手势不算。",
         ACTIVITY)
-    q["beh.duration"] = _score(
-        "这个姿态/运动/活动在本观测窗口内已经持续了多久？",
-        BEHAVIOR_DURATION_LEVELS)
 
     # ---- 5. RELATION -------------------------------------------------- #
     q["rel.person_count"] = _choice(

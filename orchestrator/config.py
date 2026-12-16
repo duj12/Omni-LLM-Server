@@ -298,10 +298,24 @@ class Settings:
     #: 500ms 加上网络与排队抖动；再等下去这轮状态已经比画面旧了。
     omni_state_timeout_s: float = field(default_factory=lambda: float(
         os.environ.get("ORCH_STATE_TIMEOUT_S", "0.8")))
-    #: 送给 state head 的帧数。2 = 当前帧 + 1 秒前那一帧（motion / duration
-    #: 靠对比；只有 1 帧时 state head 自动走 image 分支）。
-    omni_state_n_frames: int = field(default_factory=lambda: int(
-        os.environ.get("ORCH_STATE_N_FRAMES", "2")))
+    #: 送给 state head 的帧数。**未设/空 = None（跟 fps 自动）**：
+    #: int(round(fps))+1，铺满 1s 时间轴（fps=1 → 2 帧、fps=2 → 3 帧）；
+    #: 只有 1 帧时 state head 自动走 image 分支。显式给值才锁死
+    #: （显式 0 会被钳成 1 帧）。回滚旧基线（1fps×2 帧）：
+    #: ORCH_STATE_FPS=1.0（帧数自动跟成 2）。
+    omni_state_n_frames: Optional[int] = field(default_factory=lambda: (
+        int(raw) if (raw := os.environ.get("ORCH_STATE_N_FRAMES", "").strip())
+        else None))
+    #: 帧历史供帧率（fps），也是随请求发给 state head 的 `fps` 字段 ——
+    #: Flide 按 1/fps 给 video 帧打时间戳，**漏发/错值 = motion 判断静默
+    #: 偏差 fps 倍**（请求照样成功，不报错）。旁路供帧间隔直接由它推导
+    #: （`session._feed_state_frame`：1000/fps 毫秒），保证"实际帧距"与
+    #: "声明 fps"天然一致；2.0 = 提频默认（0.5s 间距），1.0 = 回滚旧 1fps 行为。
+    #: 下界 1.0（session.py / state_client.py 双处 clamp）：更小的值意味着
+    #: 帧距 ≥2s，3 帧窗口 ≥6s，motion/时长判断已不可信 —— 想少问应调
+    #: ORCH_STATE_INTERVAL_S / ORCH_STATE_SLOTS，不是压 fps。
+    omni_state_fps: float = field(default_factory=lambda: float(
+        os.environ.get("ORCH_STATE_FPS", "2.0")))
     #: 发前把帧长边缩到多少（0 = 不缩）。与容器侧 `STATE_MAX_MEDIA_PX` 对应；
     #: 在编排侧缩能省掉一次调度/网络带宽，两边设同一个值最省事。
     omni_state_max_px: int = field(default_factory=lambda: int(

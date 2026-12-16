@@ -85,10 +85,12 @@ def _load_audio(path: Optional[str]) -> np.ndarray:
 
 async def _post_state(frames_b64: List[str], url: str,
                       slots: Optional[List[str]] = None,
-                      timeout_s: float = 20.0) -> Dict[str, Any]:
-    """``slots=[]`` = 问全套 16 题；给白名单则只问那几项（复刻线上配置）。"""
+                      timeout_s: float = 20.0,
+                      fps: float = 1.0) -> Dict[str, Any]:
+    """``slots=[]`` = 问全套 14 题；给白名单则只问那几项（复刻线上配置）。"""
     body = json.dumps({"frames_b64": frames_b64, "stage": "full",
-                       "slots": list(slots or [])}).encode()
+                       "slots": list(slots or []),
+                       "fps": float(fps)}).encode()
 
     def _post() -> Dict[str, Any]:
         req = urllib.request.Request(url + "/v1/state", data=body,
@@ -130,12 +132,18 @@ class Worker:
 
     def __init__(self, omni_url: str, state_url: str,
                  reconnect_every: int = 8,
-                 state_slots: Optional[List[str]] = None) -> None:
+                 state_slots: Optional[List[str]] = None,
+                 state_fps: float = 1.0,
+                 state_n_frames: int = 2) -> None:
         self.omni_url = omni_url
         self.state_url = state_url
         self.reconnect_every = reconnect_every
         #: 空 = 问全套；非空 = 复刻线上 ``ORCH_STATE_SLOTS`` 白名单
         self.state_slots = list(state_slots or [])
+        #: 随请求发给 state head 的 fps（Flide 按 1/fps 给 video 帧打时间戳）
+        self.state_fps = float(state_fps or 1.0)
+        #: state 请求带几帧（2Hz 提频部署配 3）
+        self.state_n_frames = max(1, int(state_n_frames))
         self.col_full = _Collector()
         self.col_desc = _Collector()
         self.full: Optional[OmniClient] = None
@@ -207,11 +215,14 @@ class Worker:
             if seg.size < SR:
                 seg = np.pad(seg, (0, SR - seg.size))
             if i < len(jpegs):
+                # 帧 KV 与帧历史各喂一份：_send 已不入史（历史唯一写者是
+                # offer_state_frame，与编排侧 _feed_state_frame 同构）
                 omni.offer_frame(jpegs[i])
+                omni.offer_state_frame(jpegs[i])
             await omni.push_audio(seg)
         if not jpegs:          # 没有帧也要占位，否则 trigger 不会带图
             omni.offer_frame(b"")
-        b64 = omni.recent_frames_b64(2)
+        b64 = omni.recent_frames_b64(self.state_n_frames)
         return _same_shape(b64)
 
     async def run_a(self, sample: Sample) -> Dict[str, Any]:
@@ -236,7 +247,8 @@ class Worker:
         t0 = time.monotonic()
         b64 = await self._push(self.desc, sample)
         st_task = asyncio.create_task(
-            _post_state(b64, self.state_url, self.state_slots))
+            _post_state(b64, self.state_url, self.state_slots,
+                        fps=self.state_fps))
 
         ok = await self.desc.trigger_reply(DESC_ONLY_INSTRUCTION,
                                           max_new_tokens=32)

@@ -100,13 +100,18 @@ class OmniClient:
         #: （模型面对空画面会按 8 键格式**编造**，实测见
         #: `session._seconds_since_last_frame` 的说明）。
         self.last_frame_at: Optional[float] = None
-        #: 最近**发出去**的若干帧（base64，旧的在前）。state head 需要
-        #: "当前帧 + 1 秒前那一帧"来判断 motion / duration —— 单帧看不出位移。
-        #: 只留 4 帧：再多也没有语义增量，只是占内存。
+        #: 最近**供进帧历史**的若干帧（base64，旧的在前）。state head 需要
+        #: "当前帧 + 0.5s 前那一帧"来判断 motion / duration —— 单帧看不出位移。
+        #: 只留 8 帧：3 帧窗口（fps=2）+ 启动期余量，8 帧 = 4s@2Hz，再多只是占内存。
         #:
-        #: ⚠️ 与 `_pending_frame` 不同，这里是**已进 KV** 的帧。两条链
-        #:    （omni 文本 / state head）看同一张画面，结论才可比。
+        #: ⚠️ 与 `_pending_frame` 不同源：这里由 `offer_state_frame()` 按
+        #:    `ORCH_STATE_FPS` 旁路供帧，**不一定已进 Omni KV**（fps=2 时
+        #:    一半的帧 Omni 没见过）。两条链结论的可比性以 1s 档帧为交集。
         self._frame_history: List[str] = []
+        #: 最近一次**供进帧历史**的时刻（monotonic）。state 定时循环用它做
+        #: **新帧判定**；与 `last_frame_at`（已进 KV 的语义，描述链闸在用）
+        #: 刻意分开 —— 见 `offer_state_frame` 的说明。
+        self.last_state_frame_at: Optional[float] = None
         # 音频缓冲：凑够 1s 再发（StreamingChatClient 的节奏）
         self._audio_buf: List[np.ndarray] = []
         self._audio_len = 0
@@ -256,6 +261,18 @@ class OmniClient:
         """登记一帧待发的视频（1fps）。只保留最新的一帧。"""
         self._pending_frame = base64.b64encode(jpeg).decode()
 
+    def offer_state_frame(self, jpeg: bytes) -> None:
+        """state head 旁路：**供给时刻即入史**（不进 Omni KV）。
+
+        会话侧按 `int(1000/ORCH_STATE_FPS)` 的间隔调它 —— fps=2 时即 500ms
+        档。入史与 Omni 主流（`offer_frame` → `_send` 进 KV）完全解耦：
+        `last_frame_at` 保持"已进 KV"语义不动（描述链的帧新鲜度闸依赖它），
+        本方法只推进 `last_state_frame_at`（state 循环的新帧判定）。
+        """
+        self._frame_history.append(base64.b64encode(jpeg).decode())
+        del self._frame_history[:-8]
+        self.last_state_frame_at = time.monotonic()
+
     # ---- 帧访问器（给 state head 用）---------------------------------- #
 
     def last_frame_b64(self) -> Optional[str]:
@@ -266,7 +283,7 @@ class OmniClient:
         """
         return self._frame_history[-1] if self._frame_history else None
 
-    def recent_frames_b64(self, n: int = 2) -> List[str]:
+    def recent_frames_b64(self, n: int = 3) -> List[str]:
         """最近 ``n`` 帧，**旧的在前**（时间序）。
 
         不足 ``n`` 时返回已有的那些 —— 首轮往往只有 1 帧，这时 state head
@@ -302,12 +319,12 @@ class OmniClient:
         frames = None
         if self._pending_frame is not None:
             frames = [self._pending_frame]
-            self._frame_history.append(self._pending_frame)
-            del self._frame_history[:-4]
             self._pending_frame = None
             self.frames_sent += 1
             # 帧**真正发出去**的时刻（不是 offer 的时刻）—— 会话侧的
             # 帧新鲜度闸以此为准，见 `last_frame_at` 的说明。
+            # （帧历史不在这里入史了：唯一写者是 `offer_state_frame`，
+            # 旁路供帧即入史 —— 见该方法的说明。）
             self.last_frame_at = time.monotonic()
         # ⚠️ 所有音频推送一律 force_listen（只 prefill 进 KV，"边听边看"），
         # 由触发源决定何时生成：

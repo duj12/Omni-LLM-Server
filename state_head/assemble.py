@@ -4,8 +4,7 @@
 
     {"attn.gaze": {"type": "choice", "choice": "at_screen",
                    "probabilities": {...}, "confidence": 0.71},
-     "act.type":  {"type": "choice", "choice": "nod", "probabilities": {...}},
-     "act.count": {"type": "score", "score": 1.4, "probabilities": {...}}}
+     "act.type":  {"type": "choice", "choice": "nod", "probabilities": {...}}}
 
 输出是 ``docs/Social_State_Schema_v2_1_Lite.md`` §4.3 的 E2 ``state`` 块。
 **只填模型能给答案的槽位**：自由文本槽位（``FEATURE.appearance`` /
@@ -23,26 +22,12 @@
 
 ``ACTION.events=[]``（人可见、没动作）与 ``null``（看不到人）对策略完全
 相反，所以 ``person_visible`` 是**第一问**，也是整份 E2 的总闸。
-
-## 次数与时长：档位折算（schema §5.3 过渡期规则）
-
-``score`` 返回的是**期望档位**（0..n-1 的浮点），不是概率。折算：
-
-* ``act.count``      ``1 + round(expected)``，夹到 ``[1, 4]``；
-* ``beh.duration``   查 ``DURATION_SECONDS``（档位代表值，单位秒、整数）。
-
-字段名与单位全程不变 —— State Engine 上线后由引擎覆盖，下游无需区分来源。
 """
 from __future__ import annotations
 
 import math
 from typing import Any, Dict, List, Optional
 
-
-#: ``beh.duration`` 档位 → 代表秒数。取每档的**中位偏小**值而不是上限：
-#: 引擎上线前这个数只是"本观测窗口内"的估计，报大了一旦和引擎数字对不上
-#: 会显得像 bug；报小了最坏是保守。
-DURATION_SECONDS: tuple = (1, 3, 8, 15)
 
 #: 题集 id → E2 落点 ``(键, 子键)``（子键 ``None`` = 整键）。``act.type``
 #: 落整键 ``ACTION``（``events[]`` 没有"半份"）。
@@ -58,7 +43,6 @@ _SLOT_PATHS: Dict[str, tuple] = {
     "beh.posture": ("BEHAVIOR", "posture"),
     "beh.motion": ("BEHAVIOR", "motion"),
     "beh.activity": ("BEHAVIOR", "activity"),
-    "beh.duration": ("BEHAVIOR", "duration_s"),
     "rel.person_count": ("RELATION", "person_count"),
     "rel.interaction": ("RELATION", "interaction"),
     "rel.target": ("RELATION", "target"),
@@ -129,39 +113,6 @@ def _noul(ans: Dict[str, Any]) -> Optional[float]:
     return _f(ans.get("noul"))
 
 
-def _score(ans: Dict[str, Any]) -> Optional[float]:
-    """``score`` 的期望档位（0..n-1）。也接受老引擎的 ``level`` 键。"""
-    if not isinstance(ans, dict):
-        return None
-    for key in ("score", "level", "expected"):
-        v = _f(ans.get(key))
-        if v is not None:
-            return v
-    probs = ans.get("probabilities")
-    if isinstance(probs, dict) and probs:
-        # 只有概率向量时自己求期望：键是索引或档位名时按顺序取位置
-        items = list(probs.items())
-        try:
-            total = sum((_f(p) or 0.0) for _, p in items) or 1.0
-            return sum(i * (_f(p) or 0.0) for i, (_, p) in enumerate(items)) / total
-        except Exception:  # noqa: BLE001
-            return None
-    return None
-
-
-def _count_from_score(expected: Optional[float]) -> Optional[int]:
-    if expected is None:
-        return None
-    return max(1, min(4, 1 + int(round(expected))))
-
-
-def _duration_from_score(expected: Optional[float]) -> Optional[int]:
-    if expected is None:
-        return None
-    idx = max(0, min(len(DURATION_SECONDS) - 1, int(round(expected))))
-    return int(DURATION_SECONDS[idx])
-
-
 def _collect_events(answers: Dict[str, Any], person_visible: bool,
                     action_p: float, max_events: int,
                     tier2: bool) -> Optional[List[Dict[str, Any]]]:
@@ -182,8 +133,9 @@ def _collect_events(answers: Dict[str, Any], person_visible: bool,
     label, p = node.get("label"), node.get("confidence")
     if label in (None, "none", "unknown") or (p is not None and p < action_p):
         return []
-    count = _count_from_score(_score(answers.get("act.count")))
-    return [{"type": str(label), "count": count, "confidence": _clip01(p)}]
+    # 次数不再观测（``act.count`` 题已下线）：``count`` 恒 ``None``，
+    # 字段保留是为了不破坏 schema §4.3 的 events[] 形状。
+    return [{"type": str(label), "count": None, "confidence": _clip01(p)}]
 
 
 def assemble(answers: Dict[str, Any], *, stage: str = "turn",
@@ -212,7 +164,9 @@ def assemble(answers: Dict[str, Any], *, stage: str = "turn",
             "posture": _enum(answers.get("beh.posture", {}), enum_min_conf),
             "motion": _enum(answers.get("beh.motion", {}), enum_min_conf),
             "activity": _enum(answers.get("beh.activity", {}), enum_min_conf),
-            "duration_s": _duration_from_score(_score(answers.get("beh.duration"))),
+            # 时长不再观测（``beh.duration`` 题已下线）：恒 ``None``，
+            # 键保留是为了不破坏 schema §4.3 的 BEHAVIOR 形状。
+            "duration_s": None,
         }
         region = _enum(answers.get("pos.region", {}), enum_min_conf)
     else:

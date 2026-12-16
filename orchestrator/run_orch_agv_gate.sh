@@ -195,8 +195,12 @@ export ORCH_STATE_INTERVAL_S="${ORCH_STATE_INTERVAL_S:-1}"
 export ORCH_STATE_STAGE="${ORCH_STATE_STAGE:-full}"
 # 超时即丢弃本轮 state（文本那条不受影响）。0.8s ≈ 目标 P95 的 1.6 倍。
 export ORCH_STATE_TIMEOUT_S="${ORCH_STATE_TIMEOUT_S:-0.8}"
-# 送给 state head 的帧数（2 = 当前 + 1s 前）
-export ORCH_STATE_N_FRAMES="${ORCH_STATE_N_FRAMES:-2}"
+# 送给 state head 的帧数（缺省跟 fps 自动：int(fps)+1，铺满 1s 时间轴
+# —— fps=2 → 3 帧；显式给值才锁死）
+export ORCH_STATE_N_FRAMES="${ORCH_STATE_N_FRAMES:-}"
+# 帧距的倒数，随请求发给 state head（Flide 按 1/fps 给 video 帧打时间戳，
+# 供帧间隔也由它推导。1.0 = 旧的 1fps 行为；须与 replay --omni-fps 配对）
+export ORCH_STATE_FPS="${ORCH_STATE_FPS:-2.0}"
 # 发前把帧长边缩到多少像素
 export ORCH_STATE_MAX_PX="${ORCH_STATE_MAX_PX:-640}"
 # 渲染成 `label(0.82)` 形态（0 = 只出标签）
@@ -207,7 +211,7 @@ export ORCH_TEXT_SHORT="${ORCH_TEXT_SHORT:-1}"
 export ORCH_TEXT_DESC_ONLY="${ORCH_TEXT_DESC_ONLY:-1}"
 # desc-only 的硬截断（两行关键词约 20~30 token）。
 export ORCH_OMNI_DESC_ONLY_MAX_NEW_TOKENS="${ORCH_OMNI_DESC_ONLY_MAX_NEW_TOKENS:-32}"
-# 槽位白名单：**默认空 = 问全套 16 题**。
+# 槽位白名单：**默认空 = 问全套 14 题**。
 export ORCH_STATE_SLOTS="${ORCH_STATE_SLOTS:-}"
 
 # ---- 与 8103 分开的落盘位置 --------------------------------------------

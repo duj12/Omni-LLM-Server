@@ -1,11 +1,12 @@
 """同一段视频、同一张帧，逐秒对比两条视觉状态链。
 
-    JEV  —— ``POST /v1/state``（``stage=full``，全套 16 问，出全部枚举槽位）
+    JEV  —— ``POST /v1/state``（``stage=full``，全套 14 问，出全部枚举槽位）
     OMNI —— Qwen3-Omni 实时 WS，每拍一轮描述文本（默认用**线上**的
             desc-only 两行提示词，即 ``orchestrator.omni.describe`` 里那份）
 
-两边看的是**同一张帧**：omni 的 ``recent_frames_b64`` 返回的是已经进了 KV
-的帧，原样再发给 state head —— 所以延迟差里不含抽帧/缩放差异。
+两边看的是**同一张帧**：omni 每拍把同一帧既 `offer_frame` 进 KV（文本链）、
+又 `offer_state_frame` 入帧历史（state 链），``recent_frames_b64`` 取出的
+原样发给 state head —— 所以延迟差里不含抽帧/缩放差异。
 
 用法（在仓库根目录、装了 orchestrator 依赖的 python 下）：
 
@@ -81,9 +82,10 @@ def extract_frames(video: str, outdir: str, start: float, ticks: int,
     return sorted(glob.glob(os.path.join(outdir, "f*.jpg")))
 
 
-async def post_state(frames_b64: list[str], timeout_s: float = 12.0) -> dict:
+async def post_state(frames_b64: list[str], timeout_s: float = 12.0,
+                     fps: float = 1.0) -> dict:
     body = json.dumps({"frames_b64": frames_b64, "stage": "full",
-                       "slots": []}).encode()
+                       "slots": [], "fps": float(fps)}).encode()
 
     def _post() -> dict:
         req = urllib.request.Request(
@@ -170,7 +172,8 @@ async def main() -> int:
     ap.add_argument("--start", type=float, default=2.0, help="起始秒")
     ap.add_argument("--ticks", type=int, default=20, help="拍数")
     ap.add_argument("--px", type=int, default=640, help="送帧长边像素")
-    ap.add_argument("--fps", type=float, default=1.0, help="抽帧帧率")
+    ap.add_argument("--fps", type=float, default=1.0, help="抽帧帧率（也是随请求发的 fps）")
+    ap.add_argument("--n-frames", type=int, default=2, help="state 请求带几帧（2Hz 提频部署配 3）")
     ap.add_argument("--variant", choices=("desc", "full", "none"),
                     default="desc",
                     help="desc = 线上两行；full = 老 8 键；none = 只跑 Jev")
@@ -223,16 +226,19 @@ async def main() -> int:
             t0 = time.monotonic()
             kv_frames = [jpeg]
             if omni is not None:
-                # 帧随音频块一起进 KV（与编排里 offer_frame + 音频块同一机制）
+                # 帧随音频块一起进 KV（与编排里 offer_frame + 音频块同一机制）；
+                # 帧历史则走 offer_state_frame 旁路（编排里 _feed_state_frame
+                # 同款）—— _send 不再入史，历史唯一写者是旁路。
                 omni.offer_frame(jpeg)
+                omni.offer_state_frame(jpeg)
                 if args.audio_ms >= 1000:
                     await omni.push_audio(silence)
                 else:
                     await omni._send(np.zeros(
                         SR * args.audio_ms // 1000, dtype=np.float32))
-                kv_frames = omni.recent_frames_b64(2) or [jpeg]
+                kv_frames = omni.recent_frames_b64(args.n_frames) or [jpeg]
 
-            st_task = asyncio.create_task(post_state(kv_frames))
+            st_task = asyncio.create_task(post_state(kv_frames, fps=args.fps))
 
             omni_text = ""
             if omni is not None:

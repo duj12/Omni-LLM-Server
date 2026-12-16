@@ -332,7 +332,6 @@ _SLOT_OMIT = {
     "beh.posture": "BEHAVIOR 里的姿态（站立/坐）",
     "beh.motion": "BEHAVIOR 里的移动（行走/靠近/远离/转身）",
     "beh.activity": "BEHAVIOR 里正在做的事（用手机/阅读/工作）",
-    "beh.duration": "BEHAVIOR 里的持续秒数",
     "rel.person_count": "RELATION 里的人数",
     "rel.interaction": "RELATION 里的互动方式（交谈/面对面/协作）",
     "rel.target": "RELATION 里的主要交互对象",
