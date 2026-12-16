@@ -371,6 +371,14 @@ class Settings:
     #: ``ENV.scene`` 只有这一条路能拿到）；``turn`` 仅作回滚值。
     omni_state_stage: str = field(default_factory=lambda: (
         os.environ.get("ORCH_STATE_STAGE", "full").strip().lower() or "full"))
+    #: state 供帧/节拍**调试日志**（默认关；`ORCH_STATE_FEED_DEBUG=1` 开）。
+    #: 开了之后：①每次"state 供帧节拍轮到"打一行（会话时刻 / 距上次间隔 /
+    #: 帧历史长度，三条送帧路径都覆盖）；②`_state_loop` 里"无新帧跳过这一拍"
+    #: 也打一行；③画框对齐每次选框打一行（A 命中第几轮/等多久、A 超时退 B、
+    #: B 无效 / hold 过期 / 无观测）。排查"节拍没轮到 / 帧没供上 / 框对不上帧"用。
+    omni_state_feed_debug: bool = field(default_factory=lambda: (
+        os.environ.get("ORCH_STATE_FEED_DEBUG", "0").strip().lower() not in
+        ("0", "false", "off", "no", "")))
 
     # ---- VLM 送帧画人脸框（2026-12-16；默认关）----------------------------
     #: 1 = 给送 VLM 的帧**副本**画 face 服务的人脸框（face 输入 / raw dump

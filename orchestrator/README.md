@@ -147,6 +147,7 @@ IC 始终在宿主进程内，每会话一份 Engine；`run_ic_105.sh/run_ic_106
 | `ORCH_STATE_TIMEOUT_S` | `0.8` | 超时丢弃本轮 state（文本那条不受影响） |
 | `ORCH_STATE_N_FRAMES` | 空 | 送几帧；未设/空 = **跟 fps 自动**（`int(fps)+1`，铺满 1s 时间轴：1fps→2 帧、2fps→3 帧）；显式给值才锁死 |
 | `ORCH_STATE_FPS` | `2.0` | 帧距的倒数，随请求发给 state head（Flide 按 1/fps 打时间戳）；帧历史供帧间隔 = 1000/fps，1.0 = 回滚旧 1fps 行为 |
+| `ORCH_STATE_FEED_DEBUG` | `0` | `1` = state 供帧**调试日志**：每次供帧节拍轮到打一行（会话时刻 / 距上次 Δ / 帧历史长度），`_state_loop`"无新帧跳过这一拍"也打一行；排查节拍/供帧问题用，默认零开销 |
 | `ORCH_STATE_MAX_PX` | `640` | 发前缩图长边（延迟/显存旋钮） |
 | `ORCH_STATE_CONF_IN_TEXT` | `1` | 渲染成 `label(0.82)` |
 | `ORCH_STATE_SLOTS` | 空 | **槽位白名单**：空/`all`/`*` = 问全套（14 题）。非空只作**回滚**用 |

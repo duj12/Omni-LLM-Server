@@ -275,6 +275,9 @@ class OrchestratorSession:
         self._state_feed_ms = int(round(1000.0 / self._state_fps))
         #: 上一次旁路供帧的会话时刻（毫秒，帧自己的时间轴）。
         self._last_state_ms: int = -self._state_feed_ms
+        #: state 供帧**调试日志**（`ORCH_STATE_FEED_DEBUG=1`，默认关）。
+        self._state_feed_debug = bool(
+            config.get("omni_state_feed_debug", False))
         # ---- VLM 送帧画人脸框（配置见 config.py）--------------------------
         self._vlm_box_draw = bool(config.get("omni_vlm_box_draw", False))
         _vlm_wait = config.get("omni_vlm_box_wait", True)
@@ -1672,8 +1675,10 @@ class OrchestratorSession:
             need_state = False
             if self._state_client is not None and self.omni is not None:
                 if now_ms - self._last_state_ms >= self._state_feed_ms:
+                    prev_ms = self._last_state_ms
                     self._last_state_ms = now_ms
                     need_state = True
+                    self._log_state_feed(now_ms, prev_ms)
             need_omni = self.omni is not None
             if need_state or need_omni:
                 self._schedule_vlm_feed(
@@ -1695,6 +1700,19 @@ class OrchestratorSession:
     #: Omni 抽帧间隔（毫秒）—— 与旧前端 `frameCounter === 0`（10 块 = 1s）同义
     OMNI_INTERVAL_MS = 1000
 
+    def _log_state_feed(self, frame_ms: int, prev_ms: int) -> None:
+        """state 供帧节拍的调试日志（`ORCH_STATE_FEED_DEBUG=1`；关着零开销）。
+
+        Δ 是"距上次节拍"的实际间隔 —— 配置 500ms 时真机（25fps）会落在
+        ~520ms（帧网格向上取整），看这条日志就能确认节拍有没有轮到。
+        """
+        if not self._state_feed_debug:
+            return
+        hist = getattr(self.omni, "_frame_history", None)
+        logger.info("[%s] [state供帧] 节拍轮到 t=%dms Δ=%dms 历史=%d帧 fps=%.1f",
+                    self.session_id, frame_ms, frame_ms - prev_ms,
+                    len(hist) if hist is not None else 0, self._state_fps)
+
     def _feed_state_frame(self, jpeg: bytes, now_ms: int) -> None:
         """state head 的旁路供帧：按 1000/fps 间隔直接进帧历史。
 
@@ -1706,8 +1724,10 @@ class OrchestratorSession:
             return
         if now_ms - self._last_state_ms < self._state_feed_ms:
             return
+        prev_ms = self._last_state_ms
         self._last_state_ms = now_ms
         self.omni.offer_state_frame(jpeg)
+        self._log_state_feed(now_ms, prev_ms)
         fid = self._emit_vlm_frame_debug(now_ms, jpeg, "state")
         if fid is not None:
             self.omni.note_state_frame_id(fid)
@@ -1726,8 +1746,10 @@ class OrchestratorSession:
             need_state = False
             if self._state_client is not None:
                 if now_ms - self._last_state_ms >= self._state_feed_ms:
+                    prev_ms = self._last_state_ms
                     self._last_state_ms = now_ms
                     need_state = True
+                    self._log_state_feed(now_ms, prev_ms)
             need_omni = False
             if now_ms - self._last_omni_ms >= self.OMNI_INTERVAL_MS:
                 self._last_omni_ms = now_ms
@@ -1771,6 +1793,15 @@ class OrchestratorSession:
         except Exception:  # noqa: BLE001 —— 缓存失败不影响人脸主路径
             logger.debug("记录人脸框观测失败", exc_info=True)
 
+    def _box_debug_log(self, frame_t: int, outcome: str, waited_ms: float,
+                       detail: str = "") -> None:
+        """画框对齐的调试日志（复用 `ORCH_STATE_FEED_DEBUG`；关着零开销）。"""
+        if not self._state_feed_debug:
+            return
+        logger.info("[%s] [VLM画框] t=%dms %s 等%.0fms%s",
+                    self.session_id, frame_t * 1000 // SR, outcome,
+                    waited_ms, (" " + detail) if detail else "")
+
     async def _select_vlm_face_box(self, frame_t: int):
         """选这一帧要画的框。返回 `(valid, box, src_w, src_h)` 或 None。
 
@@ -1778,24 +1809,38 @@ class OrchestratorSession:
         B：A 超时 / 关闭等待 ⇒ 取最新观测（到达时刻在 hold 窗口内且有效）。
         A 命中 `valid=False` 返回该无效观测（调用方不画，且不退回 B）。
         """
+        t0 = time.monotonic()
         if self._vlm_box_wait:
             rounds = max(1, self._vlm_box_poll_rounds)
             per_round = max(0.0, (self._vlm_box_timeout_ms / 1000.0)
                             / rounds)
-            for _ in range(rounds):
+            for i in range(rounds):
                 obs = self._face_box_obs.get(frame_t)
                 if obs is not None:
+                    self._box_debug_log(
+                        frame_t, "A精确命中", (time.monotonic() - t0) * 1000,
+                        f"第{i + 1}/{rounds}轮 valid={obs[0]}")
                     return obs
                 if per_round > 0:
                     await asyncio.sleep(per_round)
+        waited_ms = (time.monotonic() - t0) * 1000
         latest = self._latest_box_obs
         if latest is None:
+            self._box_debug_log(frame_t, "无任何观测→发原帧", waited_ms)
             return None
         arrived, valid, box, sw, sh = latest
-        if time.monotonic() - arrived > self._vlm_box_hold_ms / 1000.0:
+        age_ms = (time.monotonic() - arrived) * 1000
+        if age_ms > self._vlm_box_hold_ms:
+            self._box_debug_log(frame_t, "B hold过期→发原帧", waited_ms,
+                                f"obs龄={age_ms:.0f}ms")
             return None
         if not valid or not box or not sw or not sh:
+            self._box_debug_log(frame_t, "B观测无效→发原帧", waited_ms,
+                                f"valid={valid}")
             return None
+        self._box_debug_log(
+            frame_t, "B兜底命中" if self._vlm_box_wait else "B直取(WAIT=0)",
+            waited_ms, f"obs龄={age_ms:.0f}ms")
         return (True, box, sw, sh)
 
     def _schedule_vlm_feed(self, jpeg: bytes, frame_t: int, need_state: bool,
@@ -3297,6 +3342,11 @@ class OrchestratorSession:
             if frame_at is not _NO_FRAME_CLOCK:
                 if frame_at is not None and frame_at == self._state_last_frame_at:
                     # 没有新帧：重跑同一组帧既不会变好，还占着共享 GPU0
+                    if self._state_feed_debug:
+                        logger.info(
+                            "[%s] [state供帧] 节拍轮到但无新帧，跳过这一拍"
+                            "（距最后供帧 %.1fs）",
+                            self.session_id, now - frame_at)
                     continue
                 self._state_last_frame_at = frame_at
             self._state_inflight = True
