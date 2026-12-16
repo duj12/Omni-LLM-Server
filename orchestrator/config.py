@@ -372,6 +372,27 @@ class Settings:
     omni_state_stage: str = field(default_factory=lambda: (
         os.environ.get("ORCH_STATE_STAGE", "full").strip().lower() or "full"))
 
+    # ---- VLM 送帧画人脸框（2026-12-16；默认关）----------------------------
+    #: 1 = 给送 VLM 的帧**副本**画 face 服务的人脸框（face 输入 / raw dump
+    #: 仍是原始字节）；0 = 逐字节保持原路径。
+    omni_vlm_box_draw: bool = field(default_factory=lambda: os.environ.get(
+        "ORCH_VLM_BOX_DRAW", "0").strip().lower() not in
+        ("0", "false", "off", "no", ""))
+    #: 1 = 先按帧时刻精确等观测（A），超时退回最新观测（B）；
+    #: 0 = 不等待，全部直接走 B（replay 同款 latest+hold）。
+    omni_vlm_box_wait: bool = field(default_factory=lambda: os.environ.get(
+        "ORCH_VLM_BOX_WAIT", "1").strip().lower() not in
+        ("0", "false", "off", "no", ""))
+    #: A 的等待总超时（毫秒）。
+    omni_vlm_box_timeout_ms: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_VLM_BOX_TIMEOUT_MS", "50")))
+    #: A 的轮询轮数（每轮间隔 = timeout_ms / rounds）。
+    omni_vlm_box_poll_rounds: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_VLM_BOX_POLL_ROUNDS", "5")))
+    #: B 兜底的「最新观测」保持窗口（毫秒），对齐 replay `--face-hold-ms`。
+    omni_vlm_box_hold_ms: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_VLM_BOX_HOLD_MS", "400")))
+
     # 人脸（阶段 4）—— 实现走 board-face-and-cloud-infer/G1 的官方 g1face 包
     #
     # ⚠️ `face_g1_root` 与 `face_model_dir` 是**两个不同的根**，不能合并：

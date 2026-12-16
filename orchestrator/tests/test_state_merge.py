@@ -361,6 +361,15 @@ def t_state_client() -> None:
         check(cc.n_frames == want,
               f"构造 {kw} ⇒ n_frames={cc.n_frames}（期望 {want}）")
 
+    # box_draw **恒发**：state head 据此把人物分析题面切到「红框人物」
+    for kw, want in (({"box_draw": True}, True), ({}, False)):
+        cc = StateClient("http://127.0.0.1:1", **kw)
+        cap = _Cap()
+        cc._client = cap
+        asyncio.run(cc.post_state(["AAAA"], stage="turn"))
+        check(cap.body.get("box_draw") is want,
+              f"构造 {kw} ⇒ 请求体 box_draw={cap.body.get('box_draw')}（期望 {want!r}）")
+
 
 def t_frame_history() -> None:
     print("\n[7.5] OmniClient 帧历史：offer_state_frame 入史 / 容量 / 与 Omni 主流解耦")
@@ -592,6 +601,61 @@ def t_state_head_contract() -> None:
         "act.type 是 10 选 1（8 类 + other + none）")
     check(list(full["act.type"]["criteria"])[-2:] == ["other", "none"],
           "none 放最后（不让『没动作』占 argmax 先手）")
+
+    # box_draw：人物分析题改问「红色人脸框框住的人物」+ 多帧切换说明；
+    # 默认（否）仍问「主要人物」，门控/人数/互动/场景/光照题面不变。
+    box = build_questions(stage="full", box_draw=True)
+    check(set(box) == set(full) and len(box) == len(full),
+          "box_draw=True 题集 id / 题数不变")
+    person_qids = ("attn.orientation", "attn.gaze", "act.type", "emo.visual",
+                   "beh.posture", "beh.motion", "beh.activity",
+                   "rel.target", "pos.region")
+    for qid in person_qids:
+        ins = box[qid]["instructions"]
+        check("红色人脸框" in ins and "次数最多" in ins,
+              f"{qid}：红框题面含红框与「次数最多」说明")
+        check("主要人物" not in ins, f"{qid}：红框题面不再说主要人物")
+        check("红色人脸框" not in full[qid]["instructions"],
+              f"{qid}：默认题面不含红框")
+    for qid in ("attn.orientation", "attn.gaze", "rel.target", "pos.region"):
+        check("主要人物" in full[qid]["instructions"],
+              f"{qid}：默认仍分析主要人物")
+    for qid in ("person_visible", "rel.person_count", "rel.interaction",
+                "env.scene", "env.lighting"):
+        check(box[qid]["instructions"] == full[qid]["instructions"],
+              f"{qid}：题面不随 box_draw 变")
+
+    try:
+        from state_head import app as state_app
+    except Exception as exc:  # noqa: BLE001
+        print(f"  [SKIP] 本机 import 不到 state_head.app（{exc}）")
+    else:
+        check(state_app.StateRequest(
+            frames_b64=["AAAA"], box_draw=True).box_draw is True,
+            "StateRequest 接收 box_draw 字段")
+
+        class _CapBackend:
+            model_name = "onejev"
+
+            def __init__(self) -> None:
+                self.questions = None
+
+            async def systemone(self, state, questions, media=None):
+                self.questions = questions
+                return {}
+
+        import asyncio as _asyncio
+        old_backend = state_app.BACKEND
+        fake = _CapBackend()
+        state_app.BACKEND = fake
+        try:
+            _asyncio.run(state_app.state(state_app.StateRequest(
+                frames_b64=["AAAA"], stage="turn", box_draw=True)))
+            check(fake.questions is not None
+                  and "红色人脸框" in fake.questions["attn.gaze"]["instructions"],
+                  "POST /v1/state 的 box_draw 透传到 build_questions")
+        finally:
+            state_app.BACKEND = old_backend
 
     base = {"person_visible": {"type": "noul", "noul": 0.92}}
 

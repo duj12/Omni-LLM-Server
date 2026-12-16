@@ -89,6 +89,11 @@ export ORCH_AEC_PERCEPTION="${ORCH_AEC_PERCEPTION:-apply}"
 # 纯语音策略设 0：音频照旧推给 Omni（仍可当听觉理解方），只是不发视频。
 # ⚠️ 与 ORCH_OMNI_DESCRIBE=1 冲突：不发帧 ⇒ 帧新鲜度闸永久压住描述。
 export ORCH_OMNI_VISION="${ORCH_OMNI_VISION:-1}"
+# 送 VLM（主流 + state head）的帧**副本**叠画 face 服务的人脸框。
+# 0 = 送 VLM 帧逐字节保持原路径；1 = 画框（按帧时间戳对齐 face 观测，
+# 需 Pillow，缺了自动跳过画框发原帧）。只改 VLM 副本，face/raw dump 不动。
+# 见 docs/vlm-face-box-replay-changes-2026-12-16.md §A。
+export ORCH_VLM_BOX_DRAW="${ORCH_VLM_BOX_DRAW:-1}"
 # 两阶段描述：起点全量 + 后续断句触发 / 定时触发；经 AgentAction.vlm 发送。
 export ORCH_OMNI_DESCRIBE="${ORCH_OMNI_DESCRIBE:-1}"
 # state head（带置信度的 E2 状态）—— **旁挂容器** omnillm-state-head:22520。
@@ -174,6 +179,7 @@ echo "  声纹身份        = $ORCH_SPEAKER_VERIFY（threshold=$ORCH_SPEAKER_THR
 echo "  python          = $PY" >&2
 echo "  音视频转储      = $ORCH_DUMP_AUDIO" >&2
 echo "  Omni 视觉       = $ORCH_OMNI_VISION（0=不发视频帧，音频照旧）" >&2
+echo "  VLM 送帧画框    = $ORCH_VLM_BOX_DRAW（1=送 VLM 帧副本叠人脸框，需 Pillow）" >&2
 echo "  VLM 描述        = $ORCH_OMNI_DESCRIBE（0=关，omni 当对话方）" >&2
 echo "  描述阶段        = 起点 full + 每轮 turn，AgentAction.vlm 单独传递" >&2
 if [ "$ORCH_OMNI_DELTA_ALWAYS" = "0" ]; then _ALWAYS_TXT="仅静默时"; else _ALWAYS_TXT="不看语音活动"; fi

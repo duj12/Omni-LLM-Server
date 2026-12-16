@@ -408,6 +408,36 @@ class AecMonitor:
 
 
 @dataclass
+class VlmStateDisplay:
+    """VLM state head 生效后的 E2（调试显示；仅 `vlm_debug=true` 下发）。"""
+    t_ms: int = 0
+    stage: str = ""
+    state: Dict[str, Any] = field(default_factory=dict)
+    confidence: Dict[str, Any] = field(default_factory=dict)
+    latency_ms: int = 0
+    model: str = ""
+    type: Literal["vlm.state"] = "vlm.state"
+
+
+@dataclass
+class VlmDescDisplay:
+    """被接受的 Omni 描述原文（调试显示；仅 `vlm_debug=true` 下发）。"""
+    t_ms: int = 0
+    stage: str = ""
+    text: str = ""
+    type: Literal["vlm.desc"] = "vlm.desc"
+
+
+@dataclass
+class VlmFrameDisplay:
+    """实际送 VLM 的帧副本（画框后、resize 前；调试显示）。"""
+    t_ms: int = 0
+    kind: str = "state"
+    jpeg_base64: str = ""
+    type: Literal["vlm.frame"] = "vlm.frame"
+
+
+@dataclass
 class ErrorMsg:
     code: str
     message: str

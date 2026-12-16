@@ -17,6 +17,7 @@
       "session_id": "abc",                         # 只用于同会话互斥
       "slots": ["attn.gaze", "beh.activity"],      # 白名单；[]=问全套，缺省=用 STATE_SLOTS
       "transcript": "",                            # 预留：V1 不参与推断
+      "box_draw": false,                           # 帧已叠画红框 ⇒ 红框人物题面
       "asr_emotion": null,                         # 预留：融合在编排侧做
       "asr_emotion_prob": null
     }
@@ -171,6 +172,9 @@ class StateRequest(BaseModel):
     #: 槽位白名单（题集 id）。编排侧 `StateClient` **每次都发**：``[]`` =
     #: 明确要求问全套；``None`` = 没意见，用服务端 ``STATE_SLOTS``。
     slots: Optional[List[str]] = None
+    #: 编排侧已开启 ``ORCH_VLM_BOX_DRAW``（送来的帧上叠画了红色人脸框）：
+    #: 人物分析题改问「红框人物」+ 多帧切换说明。
+    box_draw: bool = False
     # 预留字段（见模块文档）：V1 不参与推断，只回显
     transcript: str = ""
     asr_emotion: Optional[str] = None
@@ -250,13 +254,14 @@ async def health() -> JSONResponse:
 
 
 @app.get("/v1/questions")
-async def questions(stage: str = "turn", tier2: bool = None) -> Dict[str, Any]:
+async def questions(stage: str = "turn", tier2: bool = None,
+                    box_draw: bool = False) -> Dict[str, Any]:
     """当前生效的题集（排错用：延迟超预算时先看这里数了几题）。"""
     q = build_questions(stage=stage,
                         tier2=SETTINGS.default_tier2 if tier2 is None else tier2,
                         include_lighting=SETTINGS.lighting,
-                        slots=SETTINGS.slots)
-    return {"stage": stage, "count": len(q),
+                        slots=SETTINGS.slots, box_draw=box_draw)
+    return {"stage": stage, "count": len(q), "box_draw": box_draw,
             "slots": sorted(SETTINGS.slots), "questions": q}
 
 
@@ -279,7 +284,7 @@ async def state(req: StateRequest) -> StateResponse:
         slots = frozenset()
     questions = build_questions(stage=stage, tier2=tier2,
                                 include_lighting=SETTINGS.lighting,
-                                slots=slots)
+                                slots=slots, box_draw=bool(req.box_draw))
     frames = [_downscale(f, SETTINGS.max_px, SETTINGS.jpeg_quality)
               for f in req.frames_b64]
     media_state, media = build_media(
