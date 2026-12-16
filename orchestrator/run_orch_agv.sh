@@ -182,6 +182,11 @@ export ORCH_AEC_PERCEPTION="${ORCH_AEC_PERCEPTION:-apply}"
 # 纯语音策略设 0：音频照旧推给 Omni（仍可当听觉理解方），只是不发视频。
 # ⚠️ 与 ORCH_OMNI_DESCRIBE=1 冲突：不发帧 ⇒ 帧新鲜度闸永久压住描述。
 export ORCH_OMNI_VISION="${ORCH_OMNI_VISION:-1}"
+# 送 VLM（主流 + state head）的帧**副本**叠画 face 服务的人脸框。
+# 0 = 送 VLM 帧逐字节保持原路径；1 = 画框（按帧时间戳对齐 face 观测，
+# 需 Pillow，缺了自动跳过画框发原帧）。只改 VLM 副本，face/raw dump 不动。
+# 见 docs/vlm-face-box-replay-changes-2026-12-16.md §A。
+export ORCH_VLM_BOX_DRAW="${ORCH_VLM_BOX_DRAW:-1}"
 # 两阶段描述：起点全量 + 后续断句触发 / 定时触发；经 AgentAction.vlm 发送。
 export ORCH_OMNI_DESCRIBE="${ORCH_OMNI_DESCRIBE:-1}"
 # state head（带置信度的 E2 状态）—— **旁挂容器** omnillm-state-head:22520。
@@ -215,8 +220,12 @@ export ORCH_STATE_INTERVAL_S="${ORCH_STATE_INTERVAL_S:-1}"
 export ORCH_STATE_STAGE="${ORCH_STATE_STAGE:-full}"
 # 超时即丢弃本轮 state（文本那条不受影响）。0.8s ≈ 目标 P95 的 1.6 倍。
 export ORCH_STATE_TIMEOUT_S="${ORCH_STATE_TIMEOUT_S:-0.8}"
-# 送给 state head 的帧数（2 = 当前 + 1s 前，显著改善动作/运动/duration）
-export ORCH_STATE_N_FRAMES="${ORCH_STATE_N_FRAMES:-2}"
+# 送给 state head 的帧数（缺省跟 fps 自动：int(fps)+1，铺满 1s 时间轴
+# —— fps=2 → 3 帧；显式给值才锁死）
+export ORCH_STATE_N_FRAMES="${ORCH_STATE_N_FRAMES:-}"
+# 帧距的倒数，随请求发给 state head（Flide 按 1/fps 给 video 帧打时间戳，
+# 供帧间隔也由它推导。1.0 = 旧的 1fps 行为；须与 replay --omni-fps 配对）
+export ORCH_STATE_FPS="${ORCH_STATE_FPS:-2.0}"
 # 发前把帧长边缩到多少像素（显存/延迟的主要旋钮之一）
 export ORCH_STATE_MAX_PX="${ORCH_STATE_MAX_PX:-640}"
 # 渲染成 `label(0.82)` 形态（0 = 只出标签）
@@ -231,7 +240,7 @@ export ORCH_TEXT_SHORT="${ORCH_TEXT_SHORT:-1}"
 export ORCH_TEXT_DESC_ONLY="${ORCH_TEXT_DESC_ONLY:-1}"
 # desc-only 的硬截断（两行关键词约 20~30 token）。
 export ORCH_OMNI_DESC_ONLY_MAX_NEW_TOKENS="${ORCH_OMNI_DESC_ONLY_MAX_NEW_TOKENS:-32}"
-# 槽位白名单：**默认空 = 问全套 16 题**（schema 对齐后的形态）。
+# 槽位白名单：**默认空 = 问全套 14 题**（schema 对齐后的形态）。
 # 空 / all / * = 全量；非空只作回滚用，例如
 #   ORCH_STATE_SLOTS=attn.gaze,beh.activity,rel.person_count,rel.interaction
 # ⚠️ 必须与 state head 容器一致（不一致 = 有槽位没人答）。
@@ -279,6 +288,7 @@ echo "  python          = $PY" >&2
 echo "  音视频转储      = $ORCH_DUMP_AUDIO" >&2
 echo "  延迟记录        = $ORCH_DELAY_STORE" >&2
 echo "  Omni 视觉       = $ORCH_OMNI_VISION（0=不发视频帧，音频照旧）" >&2
+echo "  VLM 送帧画框    = $ORCH_VLM_BOX_DRAW（1=送 VLM 帧副本叠人脸框，需 Pillow）" >&2
 echo "  VLM 描述        = $ORCH_OMNI_DESCRIBE（0=关，omni 当对话方）" >&2
 echo "  描述阶段        = 起点 full + 每轮 turn，AgentAction.vlm 单独传递" >&2
 if [ "$ORCH_OMNI_DELTA_ALWAYS" = "0" ]; then _ALWAYS_TXT="仅静默时"; else _ALWAYS_TXT="不看语音活动"; fi
@@ -287,8 +297,8 @@ echo "  ASR 分句        = VAD 尾静音 ${ORCH_ASR_VAD_TAIL_SIL}ms / TurnSense
 echo "  ASR 感知        = $ORCH_ASR_PERCEPTION（0=只出基础 5 键）" >&2
 echo "  AEC 感知        = $ORCH_AEC_PERCEPTION（snr/突发噪声来源：off=AEC 关 / shadow=只记日志 / apply=覆盖 ASR）" >&2
 if [ "$ORCH_STATE_HEAD" = "1" ]; then
-  echo "  state head      = $ORCH_STATE_URL（超时 ${ORCH_STATE_TIMEOUT_S}s，${ORCH_STATE_N_FRAMES} 帧，节拍 ${ORCH_STATE_INTERVAL_S}s，stage=$ORCH_STATE_STAGE）" >&2
-  echo "  E2 槽位白名单   = ${ORCH_STATE_SLOTS:-（空 = 全量 16 题）}" >&2
+  echo "  state head      = $ORCH_STATE_URL（超时 ${ORCH_STATE_TIMEOUT_S}s，${ORCH_STATE_N_FRAMES:-跟fps自动} 帧 @${ORCH_STATE_FPS}fps，节拍 ${ORCH_STATE_INTERVAL_S}s，stage=$ORCH_STATE_STAGE）" >&2
+  echo "  E2 槽位白名单   = ${ORCH_STATE_SLOTS:-（空 = 全量 14 题）}" >&2
   echo "  文本侧          = desc-only=$ORCH_TEXT_DESC_ONLY（两行描述，上限 ${ORCH_OMNI_DESC_ONLY_MAX_NEW_TOKENS} token）" >&2
 else
   echo "  state head      = 关（纯文本 E0 状态）" >&2

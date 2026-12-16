@@ -174,8 +174,13 @@ class InteractionDownstream:
                  state_conf_in_text: bool = True,
                  state_slots: str = "",
                  perception_mode: str = "full",
-                 terminal_kind: str = "large_screen") -> None:
+                 terminal_kind: str = "large_screen",
+                 on_vlm_state: Optional[Any] = None,
+                 on_vlm_desc: Optional[Any] = None) -> None:
         self._desc_enabled = bool(omni_describe)
+        #: 调试显示旁路（`vlm_debug=true` 时由 main 传入）；不改控制流。
+        self._on_vlm_state = on_vlm_state
+        self._on_vlm_desc = on_vlm_desc
         #: state head 是否在跑（`ORCH_STATE_HEAD`）。**只影响发布节奏**：
         #: 开 ⇒ 视觉快照由 `OmniState` 那一侧统一发布，文本描述只更新
         #: 自由文本槽位；关 ⇒ 完全回到老路径（每份描述发一轮）。
@@ -938,6 +943,8 @@ class InteractionDownstream:
             self._vlm_state = {}
         self._vlm_at = time.monotonic()
         self._vlm_stage = ev.stage
+        self._emit_vlm_desc(int(ev.t) * 1000 // 16000, ev.stage, text,
+                            source_frame_id=ev.source_frame_id)
         logger.info("[%s] VLM 描述已更新（stage=%s）%d 字，快照 %d 键：%r",
                     self.session_id, ev.stage, len(self._vlm),
                     len(self._vlm_state), self._vlm[:400])
@@ -1043,12 +1050,43 @@ class InteractionDownstream:
         self._state_e2 = e2
         self._state_at = time.monotonic()
         self._state_stage = ev.stage
+        self._emit_vlm_state(
+            int(ev.t), ev.stage, e2, dict(ev.confidence or {}),
+            int(ev.latency_ms or 0), str(ev.model or ""),
+            source_frame_ids=list(ev.source_frame_ids or []))
         logger.info("[%s] [VLM state] stage=%s %dms 模型=%s 槽位=%d "
                     "情绪=%s(视觉=%s, 语音=%s, conflict=%s)",
                     self.session_id, ev.stage, ev.latency_ms, ev.model or "-",
                     len(ev.state or {}), (label or {}).get("label"),
                     (visual or {}).get("label"), a_label, conflict)
         self._publish_vision(parsed=True)
+
+    def _emit_vlm_state(self, t_ms: int, stage: str, state: dict,
+                        confidence: dict, latency_ms: int,
+                        model: str,
+                        source_frame_ids: Optional[List[int]] = None) -> None:
+        cb = self._on_vlm_state
+        if cb is None:
+            return
+        try:
+            cb(t_ms=t_ms, stage=stage, state=state,
+               confidence=confidence, latency_ms=latency_ms, model=model,
+               source_frame_ids=list(source_frame_ids or []))
+        except Exception:  # noqa: BLE001 —— 调试旁路失败不影响主流程
+            logger.warning("[%s] vlm.state 调试回调失败", self.session_id,
+                           exc_info=True)
+
+    def _emit_vlm_desc(self, t_ms: int, stage: str, text: str,
+                       source_frame_id: Optional[int] = None) -> None:
+        cb = self._on_vlm_desc
+        if cb is None:
+            return
+        try:
+            cb(t_ms=t_ms, stage=stage, text=text,
+               source_frame_id=source_frame_id)
+        except Exception:  # noqa: BLE001 —— 调试旁路失败不影响主流程
+            logger.warning("[%s] vlm.desc 调试回调失败", self.session_id,
+                           exc_info=True)
 
     def _publish_vision(self, parsed: bool = True) -> None:
         """把当前快照推给 IC（`apply_vision`）与 Agent（视觉轮）。

@@ -280,6 +280,8 @@ async def build_session(sid: str, cfg: Settings, send_to_client,
     sess.enable_raw_record(bool(hello and hello.get("record_raw")))
     # AEC 监听同样只认客户端显式请求（回放工具 --play-aec 用）。
     sess.enable_aec_monitor(bool(hello and hello.get("aec_monitor")))
+    # VLM 调试回传（vlm_replay.py 用）：vlm.frame / vlm.state / vlm.desc。
+    sess.enable_vlm_debug(bool(hello and hello.get("vlm_debug")))
 
     # ---- AEC ----
     # 只有「算法服务 AEC」模式才连云端；「浏览器原生 AEC」在前端做，
@@ -374,8 +376,18 @@ async def build_session(sid: str, cfg: Settings, send_to_client,
                 except TypeError:
                     stage = take() if take is not None else ""
                 if stage:
+                    src = None
+                    if getattr(sess, "_vlm_debug", False):
+                        take_src = getattr(
+                            sess, "take_omni_desc_source_frame_id", None)
+                        if callable(take_src):
+                            try:
+                                src = take_src()
+                            except Exception:  # noqa: BLE001
+                                src = None
                     sess.post_downstream(OmniDescription(
                         t=now, stage=stage, text=text, response_id=response_id,
+                        source_frame_id=src,
                     ))
                 else:
                     sess.post_downstream(OmniResponseDone(
@@ -400,16 +412,22 @@ async def build_session(sid: str, cfg: Settings, send_to_client,
         #    prompt ⇒ 必须挡住并说出来，不能静默照用。
         if describe_on and cfg.downstream_mode == "omni":
             from orchestrator.omni.describe import (
-                DESC_ONLY_DESCRIBE_SYSTEM_PROMPT, DESCRIBE_SYSTEM_PROMPT)
+                DESC_ONLY_DESCRIBE_SYSTEM_PROMPT,
+                DESC_ONLY_DESCRIBE_SYSTEM_PROMPT_BOX, DESCRIBE_SYSTEM_PROMPT,
+                STATE_SYSTEM_PROMPT_BOX)
             # 优先级：显式覆盖 > desc-only（文本只说两行）> 8 键契约。
             # desc-only 要与 state head 同时开才成立（枚举槽位得有人答），
             # `session._desc_only` 里有同一条与门。
+            # `ORCH_VLM_BOX_DRAW=1` 时选 `*_BOX` 变体（红框人物提示）。
             if cfg.omni_describe_system_prompt:
                 omni_prompt = cfg.omni_describe_system_prompt
             elif cfg.omni_text_desc_only and cfg.omni_state_head:
-                omni_prompt = DESC_ONLY_DESCRIBE_SYSTEM_PROMPT
+                omni_prompt = (DESC_ONLY_DESCRIBE_SYSTEM_PROMPT_BOX
+                               if cfg.omni_vlm_box_draw
+                               else DESC_ONLY_DESCRIBE_SYSTEM_PROMPT)
             else:
-                omni_prompt = DESCRIBE_SYSTEM_PROMPT
+                omni_prompt = (STATE_SYSTEM_PROMPT_BOX if cfg.omni_vlm_box_draw
+                               else DESCRIBE_SYSTEM_PROMPT)
             if hello and (hello.get("system_prompt") or "").strip():
                 logger.warning(
                     "[%s] 描述模式生效（ORCH_OMNI_DESCRIBE=1）—— **忽略**客户端"
@@ -487,7 +505,21 @@ async def build_session(sid: str, cfg: Settings, send_to_client,
 
         if want_ic:
             from orchestrator.interaction import InteractionDownstream
-            from orchestrator.protocol import IcDisplay
+            from orchestrator.protocol import (
+                IcDisplay,
+                VlmDescDisplay,
+                VlmStateDisplay,
+            )
+
+            def _on_vlm_state(**kw) -> None:
+                if not getattr(sess, "_vlm_debug", False):
+                    return
+                sess._send_display(VlmStateDisplay(**kw))
+
+            def _on_vlm_desc(**kw) -> None:
+                if not getattr(sess, "_vlm_debug", False):
+                    return
+                sess._send_display(VlmDescDisplay(**kw))
 
             def _on_ic_action(atype: str, sop, text, state=None) -> bool:
                 """IC 的决策 → UI / replay。**含 LISTEN/WAIT/HOLD 这些常见态。**
@@ -548,7 +580,9 @@ async def build_session(sid: str, cfg: Settings, send_to_client,
                 state_conf_in_text=cfg.omni_state_conf_in_text,
                 state_slots=cfg.omni_state_slots,
                 perception_mode=sess.perception_mode,
-                terminal_kind=sess.terminal_kind)
+                terminal_kind=sess.terminal_kind,
+                on_vlm_state=_on_vlm_state,
+                on_vlm_desc=_on_vlm_desc)
             # ⚠️ 建连接**必须在这里**（不是 on_session_start）—— 连不上要
             #    立刻决定降级，而不是等会话跑起来才发现没有回复来源。
             if ic_ds.ic.connect():

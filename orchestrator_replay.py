@@ -39,7 +39,7 @@
     # 纯音频（wav，任意采样率，会重采样到 16k）
     python orchestrator_replay.py --audio assets/audio/xxx.wav
 
-    # 音视频（视频抽帧：人脸与 Omni 都默认 1280×720、25fps / 1fps）
+    # 音视频（视频抽帧：人脸与 Omni 都默认 1280×720、25fps / 2fps）
     python orchestrator_replay.py --video assets/video/turnbased/121.mp4
 
     # 连远程编排服务
@@ -115,10 +115,17 @@ TTS_SR = 24000          # 服务端 TTS 输出采样率
 #:    机器），而编排服务部署在 105。默认连本机的话每个人都要手动加
 #:    `--host 192.168.89.105`，忘一次就得到"连接被拒"，然后开始怀疑服务挂了。
 #:    要连本机（比如 105 上自测）显式传 `--host 127.0.0.1` 即可。
-DEFAULT_HOST = "192.168.89.105"
+DEFAULT_HOST = "192.168.89.104"
+
+#: 没给任何输入文件时的默认回放片（仓库相对路径，`resolve_asset` 兜底解析）。
+DEFAULT_VIDEO = "test_data/video/09_1026.mkv"
+
+#: ``--save-video`` 的缺省输出（固定文件名，跑一次覆盖一次；要留哪一次的
+#: 结果就显式给路径）。传空串（``--save-video ""``）关闭录像。
+DEFAULT_SAVE_VIDEO = "replay_out.mp4"
 
 DEFAULT_FACE_FPS = 25.0         # = web 的 VIDEO_TICK_MS=40（1000/40）
-DEFAULT_OMNI_FPS = 1.0          # = web 的 1s 边界
+DEFAULT_OMNI_FPS = 2.0          # = ORCH_STATE_FPS 缺省 2.0（0.5s 帧距）
 FACE_MAX_W, FACE_MAX_H = 1280, 720      # = web 的 grab(1280, 720, 0.9)
 OMNI_MAX_W, OMNI_MAX_H = 1280, 720      # Omni 复用同一份字节
 #: 人脸抽帧尺寸可被 ``--face-size`` 覆盖（形如 ``640x480``）。
@@ -920,6 +927,10 @@ class FaceWindow:
         except queue.Full:
             self.dropped += 1
 
+    def _decorate_frame(self, frame):
+        """子类钩子：在写 mp4 / 投窗口前扩展/叠加画面（默认原样返回）。"""
+        return frame
+
     def _run(self) -> None:
         n = 0
         while True:
@@ -940,6 +951,7 @@ class FaceWindow:
             # 窗口显示，所以只需画一次）。不需要烧录时用 --no-burn-status。
             if self.status is not None and self.burn_status:
                 self.status.draw(frame)
+            frame = self._decorate_frame(frame)
             if self._proc is not None:
                 try:
                     self._proc.stdin.write(
@@ -1566,7 +1578,8 @@ class OrchestratorReplayClient:
                  perception_mode: str = "full",
                  terminal_kind: str = "large_screen",
                  record_raw: bool = False,
-                 play_aec: bool = False) -> None:
+                 play_aec: bool = False,
+                 vlm_debug: bool = False) -> None:
         self.url = url
         self.clock = clock
         self.aec_mode = aec_mode
@@ -1589,6 +1602,8 @@ class OrchestratorReplayClient:
         self.record_raw = record_raw
         #: 播放服务端 AEC 后的音频（请求 aec.monitor 回传）。
         self.play_aec = play_aec
+        #: 请求服务端回传 VLM 调试消息（vlm.state / vlm.desc / vlm.frame）。
+        self.vlm_debug = bool(vlm_debug)
         self.aec_monitor_blocks = 0
         #: IC 的 Action 流（收到就记；可选落 JSONL 供 viz 工具用）
         self.ic_actions: List[dict] = []
@@ -1679,6 +1694,8 @@ class OrchestratorReplayClient:
             payload["record_raw"] = True
         if self.play_aec:
             payload["aec_monitor"] = True
+        if self.vlm_debug:
+            payload["vlm_debug"] = True
         await self.ws.send(json.dumps(payload, ensure_ascii=False))
         # 等 session.ready
         while True:
@@ -2410,7 +2427,7 @@ async def run_replay(client: OrchestratorReplayClient, audio: np.ndarray,
                      send_pcm8: bool = False,
                      ra: Optional["ReplayAudio"] = None,
                      ) -> OrchestratorReplayClient:
-    """按**真实实时节奏**回放：音频 100ms/块，人脸 25fps，Omni 1fps。
+    """按**真实实时节奏**回放：音频 100ms/块，人脸 25fps，Omni 按 --omni-fps（缺省 2fps）。
 
     三条流各自的节奏不同，所以用统一的 tick 循环按各自的截止时间触发 ——
     把视频塞进音频循环里最多只能到 10fps（100ms 一块），这正是 web 端
@@ -2533,7 +2550,7 @@ async def run_replay(client: OrchestratorReplayClient, audio: np.ndarray,
                         client.face_src_wh)
                 fi += 1
 
-            # ── Omni：1fps ──
+            # ── Omni：--omni-fps（缺省 2fps）──
             while omni_frames and oi * omni_dt <= now_v:
                 await client.send_video_omni(omni_frames[oi % len(omni_frames)])
                 oi += 1
@@ -2989,7 +3006,7 @@ async def main_async(args) -> int:
         elif not window.out_path:
             # 说清楚：开了窗但**不会存文件**。早先不提示，用户跑完去找
             # 视频找不到（"帧"那个计数只表示渲染过，不代表落盘）。
-            print("  （只显示、不存文件；要存成 mp4 加 --save-video 路径.mp4）")
+            print("  （只显示、不存文件；要存成 mp4 给 --save-video 一个路径）")
 
     t0 = time.monotonic()
     try:
@@ -3020,7 +3037,7 @@ async def main_async(args) -> int:
                 #    而没传 --save-video 时根本**没写文件** —— 只显示在窗口上。
                 #    用户据此去找文件，自然找不到。
                 dst = (f" → {window.out_path}") if window.out_path else \
-                    "（未落盘：没传 --save-video，只显示在窗口上）"
+                    "（未落盘：--save-video 为空，只显示在窗口上）"
                 print(f"  渲染 {window.frames} 帧" + dst
                       + (f"；丢弃 {window.dropped} 帧（渲染跟不上，"
                          f"只影响显示/录像，**不影响发给服务端的帧**）"
@@ -3043,7 +3060,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="输入文件（wav/flac/mp4...）。按扩展名自动判断"
                         "音频还是视频 —— 等价于 --audio/--video")
     p.add_argument("--audio", default="", help="音频文件（与 --video 二选一）")
-    p.add_argument("--video", default="", help="视频文件（与 --audio 二选一）")
+    p.add_argument("--video", default="",
+                   help=f"视频文件（与 --audio 二选一；都不给时默认 {DEFAULT_VIDEO}）")
     p.add_argument("--host", default=DEFAULT_HOST,
                    help=f"编排服务地址（默认 {DEFAULT_HOST}，即内部测试服务）")
     p.add_argument("--port", type=int, default=8100, help="编排服务端口（默认 8100）")
@@ -3159,8 +3177,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "需 opencv-python；无显示器时自动跳过）")
     p.add_argument("--no-show", dest="show", action="store_false",
                    help="不开窗")
-    p.add_argument("--save-video", default="",
-                   help="把带叠加层的视频存成 mp4（需 opencv-python + ffmpeg）")
+    p.add_argument("--save-video", default=DEFAULT_SAVE_VIDEO,
+                   help="把带叠加层的视频存成 mp4（需 opencv-python + ffmpeg；"
+                        "缺省 %(default)s，跑一次覆盖一次；传空串关闭）")
     p.add_argument("--no-burn-status", action="store_true",
                    help="存 mp4 时不把声纹/ASR 字幕烧进画面（默认会烧）")
     p.add_argument("--video-crf", type=int, default=20,
@@ -3221,7 +3240,8 @@ def main() -> None:
         else:
             args.audio = args.source
     if not args.audio and not args.video:
-        p.error("需要一个输入文件（位置参数），或 --audio / --video 之一")
+        args.video = DEFAULT_VIDEO
+        print(f"[replay] 未指定输入，默认回放 {args.video}")
     if args.audio and args.video:
         p.error("--audio 与 --video 二选一（视频会自动抽音轨）")
 

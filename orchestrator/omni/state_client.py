@@ -73,11 +73,25 @@ def _resize_jpeg(b64: str, max_px: int, quality: int = 85) -> str:
 class StateClient:
     """``POST /v1/state`` 的瘦客户端。"""
 
-    def __init__(self, url: str, timeout_s: float = 0.8, n_frames: int = 2,
+    def __init__(self, url: str, timeout_s: float = 0.8,
+                 n_frames: Optional[int] = None,
                  max_px: int = 640, fail_threshold: int = 5,
-                 cooldown_s: float = 30.0, slots: str = "") -> None:
+                 cooldown_s: float = 30.0, slots: str = "",
+                 fps: float = 2.0, box_draw: bool = False) -> None:
         self.url = (url or "").rstrip("/")
         self.timeout_s = float(timeout_s)
+        #: 编排侧是否在送来的帧上叠画了红色人脸框（ORCH_VLM_BOX_DRAW）——
+        #: 随每次请求发给 state head，决定人物分析题问「红框人物」还是「主要人物」。
+        self.box_draw = bool(box_draw)
+        #: 帧距（1/fps 秒）随帧一起发给服务端 —— Flide 按 fps 给 video 帧
+        #: 打时间戳。**恒发**（哪怕 1.0）：漏发时服务端按 1s 解读 0.5s 间距
+        #: 的画面，motion/时长判断静默偏差 2 倍（见 `omni_state_fps`）。
+        self.fps = max(1.0, float(fps or 2.0))
+        #: 请求带几帧。**None = 跟 fps 自动**：``int(round(fps)) + 1``，铺满
+        #: 1s 时间轴（fps=1 → 2 帧、fps=2 → 3 帧）；显式给值锁死
+        #: （显式 0 会被 max(1,…) 钳成 1 帧 = image 分支）。
+        if n_frames is None:
+            n_frames = int(round(self.fps)) + 1
         self.n_frames = max(1, int(n_frames))
         self.max_px = int(max_px)
         self.fail_threshold = max(1, int(fail_threshold))
@@ -143,6 +157,10 @@ class StateClient:
             # **总是**发（哪怕是空列表）：服务端据此区分"调用方要求全套"
             # 与"调用方没意见，用我的 STATE_SLOTS 默认值"。
             "slots": list(self.slots),
+            # 帧距的倒数 —— 恒发，漏发 = 服务端按 1s 解读密集帧（见 `fps`）
+            "fps": self.fps,
+            # 恒发：state head 据此切换人物分析题面
+            "box_draw": self.box_draw,
         }
         if tier2 is not None:
             body["tier2"] = bool(tier2)

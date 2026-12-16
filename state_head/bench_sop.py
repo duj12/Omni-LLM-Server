@@ -55,12 +55,12 @@ SOP_EXPECT: Dict[str, Dict[str, Any]] = {
     "06_2": {"attn.gaze": {"at_screen", "at_camera"},
              "beh.activity": {"using_phone"}},
     "07_1": {"_argmax_action": "thumbs_up"},
-    "07_2": {"_argmax_action": "shake_head", "_min_count": 2},
+    "07_2": {"_argmax_action": "shake_head"},
     "08_1": {"emo.visual": {"dissatisfied", "impatient", "confused",
                             "angry", "sad"}},
     "08_2": {"emo.visual": {"dissatisfied", "impatient", "confused",
                             "angry", "sad"}},
-    "10_2": {"beh.motion": {"moving_away"}, "_min_duration_s": 2},
+    "10_2": {"beh.motion": {"moving_away"}},
     "11": {"rel.person_count": {2},
            "rel.interaction": {"talking", "facing_each_other"},
            "rel.target": {"another_person"}},
@@ -107,9 +107,10 @@ def clip_key(name: str) -> Optional[str]:
 # --------------------------------------------------------------------------- #
 
 async def post_state(client: httpx.AsyncClient, base: str, frames: List[str],
-                     stage: str, session_id: str = "") -> Dict[str, Any]:
+                     stage: str, session_id: str = "",
+                     fps: float = 1.0) -> Dict[str, Any]:
     body: Dict[str, Any] = {"frames_b64": frames, "stage": stage,
-                            "session_id": session_id}
+                            "session_id": session_id, "fps": float(fps)}
     if CONTEXT:
         body["context"] = CONTEXT
     resp = await client.post(f"{base}/v1/state", json=body)
@@ -118,11 +119,11 @@ async def post_state(client: httpx.AsyncClient, base: str, frames: List[str],
 
 
 async def post_direct(client: httpx.AsyncClient, flide: str,
-                      frames: List[str]) -> Dict[str, Any]:
+                      frames: List[str], fps: float = 1.0) -> Dict[str, Any]:
     from .backends import build_media
     from .questions import build_questions
 
-    st, media = build_media(frames)
+    st, media = build_media(frames, fps=fps)
     resp = await client.post(f"{flide}/v1/systemone",
                              json={"state": st, "questions":
                                    build_questions("turn"), "media": media})
@@ -211,37 +212,32 @@ def check_expected(state: Dict[str, Any], expect: Dict[str, Any]) -> List[Tuple[
     for k, want in expect.items():
         if k == "_argmax_action":
             out.append((k, _argmax_action(state) == want))
-        elif k == "_min_count":
-            ev = (state.get("ACTION") or {}).get("events") or []
-            got = max([e.get("count") or 0 for e in ev], default=0)
-            out.append((k, got >= int(want)))
-        elif k == "_min_duration_s":
-            got = (state.get("BEHAVIOR") or {}).get("duration_s") or 0
-            out.append((k, got >= int(want)))
         else:
             out.append((k, _slot_of(state, k) in want))
     return out
 
 
-def sample_windows(frames: List[str], n: int) -> List[List[str]]:
-    """把整段按 1fps 抽到的帧切成 n 个双帧窗口（均匀铺开）。
+def sample_windows(frames: List[str], n: int, win: int = 2) -> List[List[str]]:
+    """把整段抽到的帧切成 n 个 ``win`` 帧窗口（均匀铺开）。
 
     只看**最后两帧**会系统性漏掉动作 —— 手势/转身往往在片段中段，末尾已经
     恢复原状。2026-11-19 实测：只看尾部时 07_1 判成 `ACTION.events=[]`
     （0.0），改分窗后才看得到。
+    2fps 提频重跑：``--fps 2 --win-frames 3``（0.5s 间距 × 3 帧，与线上一致）。
     """
-    if len(frames) <= 2:
+    if len(frames) <= win:
         return [frames]
-    n = max(1, min(n, len(frames) - 1))
+    n = max(1, min(n, len(frames) - win))
     out: List[List[str]] = []
     for k in range(n):
-        i = round(k * (len(frames) - 2) / max(1, n - 1))
-        out.append(frames[i:i + 2])
+        i = round(k * (len(frames) - win) / max(1, n - 1))
+        out.append(frames[i:i + win])
     return out
 
 
 async def bench_sop(clips: Path, base: str, stage_mode: str,
-                    out_path: Optional[Path], windows: int = 3) -> int:
+                    out_path: Optional[Path], windows: int = 3,
+                    fps: float = 1.0, win_frames: int = 2) -> int:
     files = sorted([p for p in clips.rglob("*")
                     if p.suffix.lower() in (".mkv", ".mp4", ".mov")])
     if not files:
@@ -255,7 +251,7 @@ async def bench_sop(clips: Path, base: str, stage_mode: str,
             key = clip_key(clip.name)
             expect = SOP_EXPECT.get(key or "", {})
             try:
-                frames = extract_frames(clip)
+                frames = extract_frames(clip, fps=fps)
             except subprocess.CalledProcessError as exc:
                 print(f"  ! 抽帧失败 {clip.name}: {exc}", file=sys.stderr)
                 continue
@@ -266,11 +262,13 @@ async def bench_sop(clips: Path, base: str, stage_mode: str,
                 per_win: List[List[Tuple[str, bool]]] = []
                 states: List[Dict[str, Any]] = []
                 n_q = None
-                for w_i, win in enumerate(sample_windows(frames, windows)):
+                for w_i, win in enumerate(sample_windows(frames, windows,
+                                                         win_frames)):
                     t0 = time.monotonic()
                     try:
                         r = await post_state(client, base, win, stage,
-                                             session_id=f"sop-{clip.stem}-{stage}-{w_i}")
+                                             session_id=f"sop-{clip.stem}-{stage}-{w_i}",
+                                             fps=fps)
                     except Exception as exc:  # noqa: BLE001
                         print(f"  ! {clip.name} {stage} w{w_i}: {exc}", file=sys.stderr)
                         continue
@@ -347,7 +345,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--stage-mode", default="both", choices=("turn", "full", "both"))
     ap.add_argument("--out", type=Path, help="SOP 明细 JSON 输出路径")
     ap.add_argument("--windows", type=int, default=3,
-        help="每段均匀采样几个双帧窗口（默认 3；只看尾部会漏掉中段动作）")
+        help="每段均匀采样几个窗口（默认 3；只看尾部会漏掉中段动作）")
+    ap.add_argument("--fps", type=float, default=1.0,
+        help="抽帧帧率，也是随请求发的 fps（2Hz 提频重跑用 2）")
+    ap.add_argument("--win-frames", type=int, default=2,
+        help="每窗口几帧（2Hz 提频重跑配 3）")
     ap.add_argument("--context", default=os.environ.get("STATE_CONTEXT", ""),
         help="发给 /v1/state 的场景提示（对应模型卡里的 state.task）")
     args = ap.parse_args(argv)
@@ -357,7 +359,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.clips:
         return asyncio.run(bench_sop(args.clips, args.url, args.stage_mode,
-                                     args.out, args.windows))
+                                     args.out, args.windows,
+                                     fps=args.fps,
+                                     win_frames=args.win_frames))
 
     if not args.still:
         ap.error("需要 --still <图片> 或 --clips <目录>")
@@ -367,7 +371,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         async def _direct() -> None:
             async with httpx.AsyncClient(timeout=httpx.Timeout(60.0)) as c:
                 for _ in range(args.repeat):
-                    await post_direct(c, args.direct, frames)
+                    await post_direct(c, args.direct, frames, fps=args.fps)
         t0 = time.monotonic()
         asyncio.run(_direct())
         print(f"direct {args.repeat} 次：{(time.monotonic() - t0) * 1000 / args.repeat:.1f} ms/次")

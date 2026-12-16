@@ -145,10 +145,12 @@ IC 始终在宿主进程内，每会话一份 Engine；`run_ic_105.sh/run_ic_106
 | `ORCH_STATE_INTERVAL_S` | `1.0` | **Jev 独立节拍**（秒）；`0` = 关，退回跟随文本触发 |
 | `ORCH_STATE_STAGE` | `full` | 每拍请求的 stage；`full` 才含 `env.scene` |
 | `ORCH_STATE_TIMEOUT_S` | `0.8` | 超时丢弃本轮 state（文本那条不受影响） |
-| `ORCH_STATE_N_FRAMES` | `2` | 送几帧（当前 + 1s 前，动作/运动槽位靠它） |
+| `ORCH_STATE_N_FRAMES` | 空 | 送几帧；未设/空 = **跟 fps 自动**（`int(fps)+1`，铺满 1s 时间轴：1fps→2 帧、2fps→3 帧）；显式给值才锁死 |
+| `ORCH_STATE_FPS` | `2.0` | 帧距的倒数，随请求发给 state head（Flide 按 1/fps 打时间戳）；帧历史供帧间隔 = 1000/fps，1.0 = 回滚旧 1fps 行为 |
+| `ORCH_STATE_FEED_DEBUG` | `0` | `1` = state 供帧**调试日志**：每次供帧节拍轮到打一行（会话时刻 / 距上次 Δ / 帧历史长度），`_state_loop`"无新帧跳过这一拍"也打一行；排查节拍/供帧问题用，默认零开销 |
 | `ORCH_STATE_MAX_PX` | `640` | 发前缩图长边（延迟/显存旋钮） |
 | `ORCH_STATE_CONF_IN_TEXT` | `1` | 渲染成 `label(0.82)` |
-| `ORCH_STATE_SLOTS` | 空 | **槽位白名单**：空/`all`/`*` = 问全套（16 题）。非空只作**回滚**用 |
+| `ORCH_STATE_SLOTS` | 空 | **槽位白名单**：空/`all`/`*` = 问全套（14 题）。非空只作**回滚**用 |
 | `ORCH_TEXT_DESC_ONLY` | `1` | Omni 只出两行描述（要求 state head 开且白名单为空） |
 | `ORCH_OMNI_DESC_ONLY_MAX_NEW_TOKENS` | `32` | 两行的硬截断 |
 | `ORCH_OMNI_DELTA_INTERVAL_S` | `10` | 文本心跳间隔（主路径仍是 VAD 断句点触发） |
@@ -570,7 +572,7 @@ IC ExpressionSink pause → 宿主执行暂停
 python orchestrator_replay.py assets/ref_audio/ref_minicpm_signature.wav \
     --host 192.168.89.106
 
-# 视频（自动抽帧：人脸 320×240 @24fps、Omni 1280×720 @1fps）
+# 视频（自动抽帧：人脸 320×240 @24fps、Omni 1280×720 @2fps）
 python orchestrator_replay.py assets/video/turnbased/121.mp4 --host 192.168.89.106
 ```
 
@@ -615,7 +617,7 @@ python orchestrator_replay.py assets/video/turnbased/121.mp4 --host 192.168.89.1
 {"type":"audio","audio_base64":"...","t_ms":0,
  "ctx_time":812.4,"epoch":12345}                      // float32 16kHz + 本块首采样的 ctx 时刻
 {"type":"video_face","frame_base64":"...","t_ms":0}   // 25fps 小图
-{"type":"video_omni","frame_base64":"...","t_ms":0}   // 1fps 大图
+{"type":"video_omni","frame_base64":"...","t_ms":0}   // 大图（replay 缺省 2fps）
 {"type":"playback","response_id":"r1","phase":"armed","start_ctx":812.6}      // 承诺起播时刻
 {"type":"playback","response_id":"r1","phase":"started","start_ctx":812.6}    // 实际排程时刻
 {"type":"playback","response_id":"r1","phase":"ended"}
@@ -1037,7 +1039,7 @@ python -m orchestrator.tests.test_duplex_sim --scenario turn --anchor armed \
 # 离线测 D（用 ORCH_DUMP_AUDIO 的 dump；--verify-url 会用真实 AEC 复核）
 python -m orchestrator.tests.measure_delay --mic <-mic.wav> --raw <-raw.wav>
 
-# 视觉两条链同帧对比：Jev（/v1/state 16 问）vs Qwen3-Omni 描述文本
+# 视觉两条链同帧对比：Jev（/v1/state 14 问）vs Qwen3-Omni 描述文本
 # 默认用**线上**的 desc-only 两行提示词（直接 import 本包 describe.py，
 # 改了提示词这里跟着变，不会出现两份不一致的模板）
 python -m orchestrator.tools.bench_compare /data/.../s-xxx-raw.mkv --ticks 20 \

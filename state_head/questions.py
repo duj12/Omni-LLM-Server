@@ -17,9 +17,6 @@
 
 ``ACTION.events[].type`` 用**一个多选一的 choice**（``act.type``）回答，
 不是每类一个 ``noul``：schema 里它是单值枚举，一次只需判断是哪一个。
-
-``score`` 型问题返回的是**期望档位**（0..n-1 的浮点），不是概率向量，
-所以 ``count`` / ``duration_s`` 这类数值槽位用它；``choice`` 才有逐选项概率。
 """
 from __future__ import annotations
 
@@ -176,19 +173,6 @@ POSITION_REGION: Dict[str, str] = {
     "unknown": "无法判断",
 }
 
-#: ``act.count`` 的 ``score`` 档位 —— 索引即期望档位，``assemble`` 按
-#: ``1 + round(expected)`` 折算成整数次数并夹到 ``[1, 4]``。
-ACTION_COUNT_LEVELS: List[str] = ["1 次", "2 次", "3 次", "4 次及以上"]
-
-#: ``beh.duration`` 的 ``score`` 档位 —— 折算表见 ``assemble.DURATION_SECONDS``。
-BEHAVIOR_DURATION_LEVELS: List[str] = [
-    "不到 2 秒",
-    "2 到 5 秒",
-    "6 到 10 秒",
-    "超过 10 秒",
-]
-
-
 # --------------------------------------------------------------------------- #
 #  题集装配
 # --------------------------------------------------------------------------- #
@@ -201,17 +185,13 @@ def _noul(instructions: str) -> Dict[str, Any]:
     return {"type": "noul", "instructions": instructions}
 
 
-def _score(instructions: str, levels: List[str]) -> Dict[str, Any]:
-    return {"type": "score", "instructions": instructions, "criteria": list(levels)}
-
-
 def build_questions(stage: str = "turn", tier2: bool = False,
                     include_lighting: bool = True,
                     include_scene: bool = None,
-                    slots=None) -> Dict[str, Dict[str, Any]]:
+                    slots=None, box_draw: bool = False) -> Dict[str, Dict[str, Any]]:
     """组装本轮题集。
 
-    ``stage="turn"`` = 15 问（不含 ``env.scene``），``"full"`` = 16 问。
+    ``stage="turn"`` = 13 问（不含 ``env.scene``），``"full"`` = 14 问。
     题数是延迟的主旋钮，全部由 env 控制、不改代码：
 
     * ``include_scene`` —— 默认 ``stage == "full"``（场景类型是静态的，
@@ -221,13 +201,28 @@ def build_questions(stage: str = "turn", tier2: bool = False,
       动作合并成 ``act.type`` 一题后，长尾动作天然在选项里）；
     * ``slots`` —— **槽位白名单**（``STATE_SLOTS``）：非空时只问这些 id。
       ``person_visible`` **永远问**（它是 ``null`` / ``[]`` 的门控，裁掉就把
-      空值语义丢了）。``act.*`` 是通配写法，命中即保留 ``act.type`` 与
-      ``act.count``。白名单越短延迟越低；**部署默认是空**（问全套，
-      schema §3 的枚举槽位全由 Jev 答），非空只作回滚用。
+      空值语义丢了）。``act.*`` 是通配写法，命中即保留 ``act.type``。
+      白名单越短延迟越低；**部署默认是空**（问全套，
+      schema §3 的枚举槽位全由 Jev 答），非空只作回滚用；
+    * ``box_draw`` —— 编排侧已开启 ``ORCH_VLM_BOX_DRAW``：帧上叠画了红色
+      人脸框，人物分析题改问「红色人脸框框住的人物」，并说明多帧框切换时
+      只分析出现次数最多的那个人。默认 ``False`` 时题面与旧版逐字一致。
 
     返回**有序** dict（``dict`` 自 3.7 起保序），组装侧按同一顺序遍历。
     """
     q: Dict[str, Dict[str, Any]] = {}
+
+    if box_draw:
+        subject = "被红色人脸框框住的人物"
+        person = subject
+        scene_person = subject
+        hint = ("注意：多帧画面中红色人脸框可能切换到不同人物，"
+                "只分析在图片帧中被红色人脸框框住次数最多的那个人。")
+    else:
+        subject = "主要人物"
+        person = "人物"
+        scene_person = "画面里的人物"
+        hint = ""
 
     # ---- 0. 门控：画面里有没有人 -------------------------------------- #
     #
@@ -238,21 +233,19 @@ def build_questions(stage: str = "turn", tier2: bool = False,
 
     # ---- 1. ATTENTION ------------------------------------------------- #
     q["attn.orientation"] = _choice(
-        "主要人物的身体朝向镜头是哪种？合并身体与头部的朝向，取整体可见朝向。",
+        f"{subject}的身体朝向镜头是哪种？合并身体与头部的朝向，取整体可见朝向。{hint}",
         ATTENTION_ORIENTATION)
     q["attn.gaze"] = _choice(
-        "主要人物的视线落在哪里？朝向正对镜头不代表在注视镜头。",
+        f"{subject}的视线落在哪里？朝向正对镜头不代表在注视镜头。{hint}",
         ATTENTION_GAZE)
 
-    # ---- 2. ACTION（一个 10 选 1，次数用一个 score）------------------- #
+    # ---- 2. ACTION（一个 10 选 1）------------------------------------- #
     q["act.type"] = _choice(
-        f"{ACTION_WINDOW_HINT}，画面里的人物做了下面哪一个动作？"
+        f"{ACTION_WINDOW_HINT}，{scene_person}做了下面哪一个动作？"
         "只选一个最明显的；动作在生成时已经结束、但落在观测窗口内也算。"
-        "这段时间没有明显动作就选 none；有明显动作但不属于前八类才选 other。",
+        "这段时间没有明显动作就选 none；有明显动作但不属于前八类才选 other。"
+        f"{hint}",
         ACTION_TYPES)
-    q["act.count"] = _score(
-        "刚才出现的主要动作一共重复了几次？",
-        ACTION_COUNT_LEVELS)
 
     # ---- 3. EMOTION（**纯视觉**；语音侧在编排侧晚融合）---------------- #
     #
@@ -260,31 +253,28 @@ def build_questions(stage: str = "turn", tier2: bool = False,
     #    只准看表情。schema §3.3 明确 ASR 情绪与它各自独立、可交叉校验，
     #    任何一侧都不覆盖另一侧。
     q["emo.visual"] = _choice(
-        "只看面部表情与神态（眉毛、嘴角、眼睛），人物当前是什么情绪？"
+        f"只看面部表情与神态（眉毛、嘴角、眼睛），{person}当前是什么情绪？"
         "不要参考他正在说什么、语气如何、穿什么。"
         "判据：皱眉/眉头紧锁/嘴角下压/目光锐利 ⇒ 不耐烦或愤怒；"
         "微笑、嘴角上扬 ⇒ 满意或高兴；脸颊放松、表情平和 ⇒ 平静。"
-        "脸清晰可见时不要选 unknown。",
+        f"脸清晰可见时不要选 unknown。{hint}",
         EMOTION_LABELS)
 
     # ---- 4. BEHAVIOR -------------------------------------------------- #
-    q["beh.posture"] = _choice("人物当前的姿态是？", POSTURE)
+    q["beh.posture"] = _choice(f"{person}当前的姿态是？{hint}", POSTURE)
     q["beh.motion"] = _choice(
-        "人物当前的运动状态是？参考多帧画面判断位移方向。", MOTION)
+        f"{person}当前的运动状态是？参考多帧画面判断位移方向。{hint}",
+        MOTION)
     q["beh.activity"] = _choice(
-        "人物当前在进行什么持续活动？只在活动明确且持续时选择，短时手势不算。",
+        f"{person}当前在进行什么持续活动？只在活动明确且持续时选择，短时手势不算。{hint}",
         ACTIVITY)
-    q["beh.duration"] = _score(
-        "这个姿态/运动/活动在本观测窗口内已经持续了多久？",
-        BEHAVIOR_DURATION_LEVELS)
 
     # ---- 5. RELATION -------------------------------------------------- #
     q["rel.person_count"] = _choice(
         "画面里一共有几个人？", PERSON_COUNT)
     q["rel.interaction"] = _choice(
         "人物之间存在什么可观察的互动？", INTERACTION)
-    q["rel.target"] = _choice(
-        "主要人物当前在与什么交互？", REL_TARGET)
+    q["rel.target"] = _choice(f"{subject}当前在与什么交互？{hint}", REL_TARGET)
 
     # ---- 6. ENV ------------------------------------------------------- #
     if include_scene is None:
@@ -296,7 +286,7 @@ def build_questions(stage: str = "turn", tier2: bool = False,
 
     # ---- 7. POSITION -------------------------------------------------- #
     q["pos.region"] = _choice(
-        "主要人物位于画面的哪个区域（把画面按 3×3 九宫格划分）？",
+        f"{subject}位于画面的哪个区域（把画面按 3×3 九宫格划分）？{hint}",
         POSITION_REGION)
 
     # ---- 8. 白名单裁剪（`STATE_SLOTS`）--------------------------------- #

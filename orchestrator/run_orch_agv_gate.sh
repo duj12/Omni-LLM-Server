@@ -172,6 +172,11 @@ export ORCH_ASR_TURNSENSE_WAIT_MS="${ORCH_ASR_TURNSENSE_WAIT_MS:-400}"
 export ORCH_AEC_PERCEPTION="${ORCH_AEC_PERCEPTION:-apply}"
 # 视觉对 Omni 的开关（1=按 1s 推帧，0=**一个视频帧都不发**给 Omni）。
 export ORCH_OMNI_VISION="${ORCH_OMNI_VISION:-1}"
+# 送 VLM（主流 + state head）的帧**副本**叠画 face 服务的人脸框。
+# 0 = 送 VLM 帧逐字节保持原路径；1 = 画框（按帧时间戳对齐 face 观测，
+# 需 Pillow，缺了自动跳过画框发原帧）。只改 VLM 副本，face/raw dump 不动。
+# 见 docs/vlm-face-box-replay-changes-2026-12-16.md §A。
+export ORCH_VLM_BOX_DRAW="${ORCH_VLM_BOX_DRAW:-1}"
 # 两阶段描述：起点全量 + 后续断句触发 / 定时触发；经 AgentAction.vlm 发送。
 export ORCH_OMNI_DESCRIBE="${ORCH_OMNI_DESCRIBE:-1}"
 # state head（带置信度的 E2 状态）—— **旁挂容器** omnillm-state-head:22520。
@@ -195,8 +200,12 @@ export ORCH_STATE_INTERVAL_S="${ORCH_STATE_INTERVAL_S:-1}"
 export ORCH_STATE_STAGE="${ORCH_STATE_STAGE:-full}"
 # 超时即丢弃本轮 state（文本那条不受影响）。0.8s ≈ 目标 P95 的 1.6 倍。
 export ORCH_STATE_TIMEOUT_S="${ORCH_STATE_TIMEOUT_S:-0.8}"
-# 送给 state head 的帧数（2 = 当前 + 1s 前）
-export ORCH_STATE_N_FRAMES="${ORCH_STATE_N_FRAMES:-2}"
+# 送给 state head 的帧数（缺省跟 fps 自动：int(fps)+1，铺满 1s 时间轴
+# —— fps=2 → 3 帧；显式给值才锁死）
+export ORCH_STATE_N_FRAMES="${ORCH_STATE_N_FRAMES:-}"
+# 帧距的倒数，随请求发给 state head（Flide 按 1/fps 给 video 帧打时间戳，
+# 供帧间隔也由它推导。1.0 = 旧的 1fps 行为；须与 replay --omni-fps 配对）
+export ORCH_STATE_FPS="${ORCH_STATE_FPS:-2.0}"
 # 发前把帧长边缩到多少像素
 export ORCH_STATE_MAX_PX="${ORCH_STATE_MAX_PX:-640}"
 # 渲染成 `label(0.82)` 形态（0 = 只出标签）
@@ -207,7 +216,7 @@ export ORCH_TEXT_SHORT="${ORCH_TEXT_SHORT:-1}"
 export ORCH_TEXT_DESC_ONLY="${ORCH_TEXT_DESC_ONLY:-1}"
 # desc-only 的硬截断（两行关键词约 20~30 token）。
 export ORCH_OMNI_DESC_ONLY_MAX_NEW_TOKENS="${ORCH_OMNI_DESC_ONLY_MAX_NEW_TOKENS:-32}"
-# 槽位白名单：**默认空 = 问全套 16 题**。
+# 槽位白名单：**默认空 = 问全套 14 题**。
 export ORCH_STATE_SLOTS="${ORCH_STATE_SLOTS:-}"
 
 # ---- 与 8103 分开的落盘位置 --------------------------------------------
@@ -245,6 +254,7 @@ echo "  python          = $PY" >&2
 echo "  音视频转储      = $ORCH_DUMP_AUDIO" >&2
 echo "  延迟记录        = $ORCH_DELAY_STORE" >&2
 echo "  Omni 视觉       = $ORCH_OMNI_VISION（0=不发视频帧，音频照旧）" >&2
+echo "  VLM 送帧画框    = $ORCH_VLM_BOX_DRAW（1=送 VLM 帧副本叠人脸框，需 Pillow）" >&2
 echo "  VLM 描述        = $ORCH_OMNI_DESCRIBE（0=关，omni 当对话方）" >&2
 if [ "$ORCH_OMNI_DELTA_ALWAYS" = "0" ]; then _ALWAYS_TXT="仅静默时"; else _ALWAYS_TXT="不看语音活动"; fi
 echo "  描述定时触发    = 每 ${ORCH_OMNI_DELTA_INTERVAL_S}s（${_ALWAYS_TXT}）+ 断句点各一次" >&2

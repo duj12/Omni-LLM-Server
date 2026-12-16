@@ -702,7 +702,7 @@ def mux_raw_video(prefix: str, sid: str, *,
         logger.warning("[%s] ⚠️ mkv 没有音轨 —— 保留 mic/aec/tsv 原始件", sid)
     logger.info("[%s] ✅ 复现文件已生成：%s（%.1fMB，video=copy audio=%s，"
                 "尺寸=%s，%d 帧）。复现：python orchestrator_replay.py "
-                "--video %s --face-fps %d --omni-fps 1",
+                "--video %s --face-fps %d",
                 sid, out, out.stat().st_size / 1e6,
                 "copy" if audio_included else "none",
                 dims, len(ticks), out,
