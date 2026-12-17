@@ -1057,11 +1057,18 @@ class InteractionDownstream:
             int(ev.t), ev.stage, e2, dict(ev.confidence or {}),
             int(ev.latency_ms or 0), str(ev.model or ""),
             source_frame_ids=list(ev.source_frame_ids or []))
+        # 随行元信息（编排侧填）：画框开关恒报；等框仅画框开时有意义。
+        # n_frames=0 说明构造方没填（老路径/测试替身），整段省略。
+        meta = ""
+        if ev.n_frames:
+            meta = f" box_draw={int(ev.box_draw)} 帧数={ev.n_frames} fps={ev.fps:g}"
+            if ev.box_draw and ev.box_wait_ms is not None:
+                meta += f" 等框={ev.box_wait_ms:.0f}ms"
         logger.info("[%s] [VLM state] stage=%s %dms 模型=%s 槽位=%d "
-                    "情绪=%s(视觉=%s, 语音=%s, conflict=%s)",
+                    "情绪=%s(视觉=%s, 语音=%s, conflict=%s)%s",
                     self.session_id, ev.stage, ev.latency_ms, ev.model or "-",
                     len(ev.state or {}), (label or {}).get("label"),
-                    (visual or {}).get("label"), a_label, conflict)
+                    (visual or {}).get("label"), a_label, conflict, meta)
         self._publish_vision(parsed=True)
 
     def _emit_vlm_state(self, t_ms: int, stage: str, state: dict,
