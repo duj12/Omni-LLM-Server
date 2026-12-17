@@ -495,11 +495,15 @@ class OrchestratorSession:
             _lc("voice_boundary_hold_ms", 1600))
         self._voice_boundary_lead_ms = int(
             _lc("voice_boundary_lead_ms", 250))
+        self._voice_boundary_face_wait_ms = int(
+            _lc("voice_boundary_face_wait_ms", 800))
         #: 声纹候选切点暂压：发现候选后先扣住后续 ASR 上行，等人脸裁决
         #: 换人/重叠；确认换人时在候选样本点切分并把扣住的音频归下一段。
         self._vb_hold = False
         self._vb_boundary = 0
         self._vb_deadline = 0.0
+        #: 人脸已确认换人、正等声纹候选补到时记录新 track（否则为 None）。
+        self._vb_face_track: Optional[str] = None
         self._vb_buf: Deque[np.ndarray] = deque()
         self._vb_buffered = 0
         self.stats["voice_boundary_cut"] = 0
@@ -753,6 +757,18 @@ class OrchestratorSession:
         self._voice_boundary_sim = sim
         if self._voice_cut is not None:
             self._voice_cut.resume()
+        lead_s = max(0, self._voice_boundary_lead_ms) * SR // 1000
+        if self._vb_hold and self._vb_face_track is not None:
+            # 人脸已经先确认了换人，这里候选补到：立刻按候选点切分。
+            self._vb_boundary = max(0, int(t_sample) - lead_s)
+            logger.info(
+                "[%s] 人脸已确认换人（%s），声纹边界候选补到：检测=%.2fs "
+                "切点=%.2fs（提前 %dms） sim=%s → 立即切分",
+                self.session_id, self._vb_face_track, t_sample / SR,
+                self._vb_boundary / SR, self._voice_boundary_lead_ms,
+                "-" if sim is None else f"{sim:.2f}")
+            await self._finish_voice_boundary_switch(self._vb_face_track)
+            return
         if (self._vb_hold or not self._asr_seg_active
                 or self._lip_cut_mode != "apply" or self._seg_overlap
                 or self.asr is None):
@@ -776,7 +792,7 @@ class OrchestratorSession:
             # 暂压期间强制开门，避免门控再进判定窗扣住块（会脱离暂压队列）。
             gate.set_force_open(True)
         self._vb_hold = True
-        lead_s = max(0, self._voice_boundary_lead_ms) * SR // 1000
+        self._vb_face_track = None
         self._vb_boundary = max(0, int(t_sample) - lead_s)
         self._vb_deadline = time.monotonic() + (
             max(0, self._voice_boundary_hold_ms) / 1000.0)
@@ -787,6 +803,41 @@ class OrchestratorSession:
             self._voice_boundary_lead_ms,
             "-" if sim is None else f"{sim:.2f}",
             self._voice_boundary_hold_ms)
+
+    async def _begin_wait_voice_boundary(self, track: Optional[str]) -> None:
+        """人脸先确认换人、声纹候选尚未到达：暂压音频等候选补到。
+
+        声纹滑窗检测有固有滞后（典型 300ms），人脸确认常先到；不能因为
+        候选还没出现就永久放弃切分。暂压期间候选到达 → 按候选点切分；
+        超时/重叠 → 原样释放回当前段，不切分。
+        """
+        self._pending_face_switch = None
+        if (not self._asr_seg_active or self._seg_overlap
+                or self.asr is None):
+            logger.info(
+                "[%s] 人脸换人确认（%s），但段不可用/重叠 → 暂不切分",
+                self.session_id, track or "-")
+            return
+        gate = self._lip_gate
+        if gate is not None:
+            self._decide_active = False
+            self._decide_face = False
+            self._decide_face_track = None
+            for c in gate.flush_pending():
+                x = np.asarray(c, dtype=np.float32)
+                self._vb_buf.append(x)
+                self._vb_buffered += int(x.size)
+            gate.set_force_open(True)
+        self._vb_hold = True
+        self._vb_face_track = track
+        self._vb_boundary = int(self.asr.samples_sent)
+        self._vb_deadline = time.monotonic() + (
+            max(0, self._voice_boundary_face_wait_ms) / 1000.0)
+        logger.info(
+            "[%s] 人脸换人确认（%s），等待声纹边界候选 %dms"
+            "（暂压 ASR 上行，候选到达后按候选点切分）",
+            self.session_id, track or "-",
+            self._voice_boundary_face_wait_ms)
 
     async def _route_asr_chunks(self, chunks) -> None:
         """送往 ASR 的音频统一入口：声纹候选暂压期间先入缓冲。"""
@@ -805,6 +856,7 @@ class OrchestratorSession:
         if not self._vb_hold:
             return
         self._vb_hold = False
+        self._vb_face_track = None
         self._vb_deadline = 0.0
         self.stats["voice_boundary_release"] += 1
         logger.info("[%s] 声纹候选切点撤销（%s）：暂压 %.2fs 音频接回当前段",
@@ -828,7 +880,10 @@ class OrchestratorSession:
         """
         if not self._vb_hold:
             return
+        if track is None:
+            track = self._vb_face_track
         self._vb_hold = False
+        self._vb_face_track = None
         self._vb_deadline = 0.0
         if self._lip_gate is not None:
             self._lip_gate.set_force_open(
@@ -888,7 +943,9 @@ class OrchestratorSession:
 
     async def _maybe_timeout_voice_boundary(self) -> None:
         if self._vb_hold and time.monotonic() >= self._vb_deadline:
-            await self._release_voice_boundary("等待人脸确认超时")
+            reason = ("等待声纹候选超时" if self._vb_face_track is not None
+                      else "等待人脸确认超时")
+            await self._release_voice_boundary(reason)
 
     # ------------------------------------------------------------------ #
     #  换人判定窗口（门重新打开后先压住，人脸/声纹投票后再决定归属）
@@ -3873,15 +3930,20 @@ class OrchestratorSession:
                             self._decide_prev = _sw
                             await self._finish_voice_boundary_switch(_sw)
                         elif self._voice_cut is not None:
-                            # 声纹边界观察在跑，但没有对应的候选切点（或已
-                            # 超时撤销）：人脸 speaking 有 ~1s 滞后，按当下
-                            # 时刻切会截进新说话人的话里。这里只更新状态，
-                            # 不切分，等待声纹候选再触发切点。
+                            # 声纹边界观察在跑。若门控判定窗口正压着「A 闭嘴
+                            # 之后保留的音频」，人脸确认换人即可直接先切后发
+                            # （压住的那段归下一段开头），无需等声纹候选；
+                            # 否则（没有判定窗口可扣）暂压音频等声纹候选补
+                            # 到再按候选点切，超时仍无候选则不切分。
                             self._decide_prev = _sw
-                            self._pending_face_switch = None
-                            logger.info(
-                                "[%s] 人脸换人确认（%s），但无声纹边界候选"
-                                " → 暂不切分", self.session_id, _sw)
+                            if not self._decide_active:
+                                self._sync_decision()
+                            if self._decide_active:
+                                self._decide_face = True
+                                self._decide_face_track = _sw
+                                await self._maybe_finish_decision()
+                            else:
+                                await self._begin_wait_voice_boundary(_sw)
                         elif self._decide_enabled:
                             self._decide_prev = _sw
                             if self._decide_active:

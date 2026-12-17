@@ -592,6 +592,10 @@ class Settings:
     #: 声纹候选触发到真实换人边界的提前量（滑窗检测有固有滞后）。
     voice_boundary_lead_ms: int = field(default_factory=lambda: int(
         os.environ.get("ORCH_VOICE_BOUNDARY_LEAD_MS", "250")))
+    #: 人脸先确认换人、声纹候选尚未到达时，暂压音频等待候选的最长时间
+    #: （声纹滑窗检测滞后于人脸确认，典型 300ms 左右）。
+    voice_boundary_face_wait_ms: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_VOICE_BOUNDARY_FACE_WAIT_MS", "800")))
     #: **唇动门控**（ASR 上行）：主说话人没在说时，把送 ASR 的音频换成
     #: 静音。与 ``lip_cut`` 的区别：那个只是让 ASR 提前分段，背景人声
     #: 照样被识别；这个让背景人声**根本进不了** ASR。
