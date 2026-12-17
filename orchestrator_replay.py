@@ -3064,7 +3064,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help=f"视频文件（与 --audio 二选一；都不给时默认 {DEFAULT_VIDEO}）")
     p.add_argument("--host", default=DEFAULT_HOST,
                    help=f"编排服务地址（默认 {DEFAULT_HOST}，即内部测试服务）")
-    p.add_argument("--port", type=int, default=8100, help="编排服务端口（默认 8100）")
+    p.add_argument("--port", type=int, default=8106, help="编排服务端口（默认 8100）")
     p.add_argument("--ws", action="store_true",
                    help="用明文 ws:// 连接（默认 wss://，与新服务端一致）。"
                         "wss 下**不校验自签证书**，等价于浏览器点『继续访问』")
