@@ -3,17 +3,11 @@
 基于 llama.cpp-omni 的 C++ 后端，提供音视频全双工流式对话服务。支持：
 - **Qwen3-Omni**（主后端，turn-based VAD+TurnSense 分句回复）
 - **MiniCPM-o 4.5**（可选，free-duplex 模型自主判决）
+- **OneJev 1.6-0.8B**（可选旁挂 state head，输出带置信度的 E2 结构化状态，见下文）
 
-服务 = **gateway**（网页入口 :8006）+ **worker-backend**（模型推理 :22400/:22500），
+服务 = **gateway**（网页入口 :8006）+ **worker-backend**（模型推理 :22400/:22500）+
+**state-head**（OneJev 状态模型 :22520，按需启用），
 镜像构建时自动从 git 拉取 llama.cpp-omni 源码、从 SVN 下载模型到 `checkpoints/`。
-
----
-
-## 编排服务：本地 Agent 联调
-
-编排服务使用本地 InteractionCore，通过 gRPC 连接独立 Agent，并接入 ASR、视觉描述、
-人脸和 TTS 服务。完整启动命令见 [Orchestrator README](orchestrator/README.md#开发调试直接起)。
-启动时会读取根目录 `.env` 中的 `ORCH_*` 配置；示例见 `.env.example`。
 
 ---
 
@@ -28,10 +22,11 @@ checkpoints/
 │   └── mmproj-Qwen3-Omni-30B-A3B-Instruct-Q8_0.gguf
 ├── fsmn-vad-onnx/             # FSMN-VAD（语音活动检测）
 │   └── model_quant.onnx       # 8bit 量化模型
-└── TurnSense/                 # TurnSense（语义完整性判定）
-    └── pretrained_models/v1.0/
-        ├── model_int8.onnx    # 8bit 量化模型（默认）
-        └── am.mvn
+├── TurnSense/                 # TurnSense（语义完整性判定）
+│   └── pretrained_models/v1.0/
+│       ├── model_int8.onnx    # 8bit 量化模型（默认）
+│       └── am.mvn
+└── onejev-1.6-0.8b/           # OneJev 状态模型（state head，可选；由 Flide 加载）
 ```
 
 从 SVN 下载（`svn://svn-local.xmov.ai/repository/AlgModels/OmniLLM/latest`）：
@@ -104,7 +99,98 @@ docker compose -f docker-compose.cpp.yml down
 
 ---
 
-## 三、Gateway 网页客户端
+## 三、OneJev 状态模型（state head，可选）
+
+**OneJev 1.6-0.8B** 是一个轻量视觉语言状态感知模型：输入几帧画面，一次前向回答
+13~14 个封闭枚举问题（人是否可见、注视方向、动作、姿态、活动、人数、关系、场景等），
+直接输出 `Social_State_Schema_v2_1_Lite` 的 **E2 状态**（每个槽位 `{label, confidence}`）。
+它由 `flide` 推理，FastAPI 门面 `state_head` 对外提供 `POST /v1/state`，默认端口 **22520**。
+
+与 Qwen3-Omni 的分工：
+
+- **OneJev state head**：全部枚举槽位 + 置信度（`ATTENTION`/`ACTION`/`EMOTION.visual`/
+  `BEHAVIOR`/`RELATION`/`ENV.scene`/`POSITION.region`）；
+- **Qwen3-Omni**：自由文本槽位（`FEATURE.appearance`、`ENV.objects`、
+  `POSITION.relative_positions` 与一行 `description`）；
+- 两条链在编排侧并行、各自约 1Hz 刷新并在状态中合并成完整 8 键；
+  OneJev 关闭时编排退回纯文本 E0 状态。
+
+模型目录：`checkpoints/onejev-1.6-0.8b/`（与其它模型一起从 SVN 同步；
+`docker/build-image.sh` 单独暂存进 `omnillm-state-head` 镜像）。模型缺失时镜像仍可构建，
+容器 `/health` 返回 503，编排自动退回 E0，不影响主对话链路。
+
+### 构建与启动
+
+```bash
+# 已包含在全量构建中（docker/build-image.sh 同时构建 cpp-worker-backend 与 state-head）
+./docker/build-image.sh
+
+# 106 启动：⚠️ 用 --no-deps，避免 compose 连带 recreate omni 容器
+docker compose -f docker-compose.cpp.yml --profile state-head up -d --no-deps state-head
+curl -s http://127.0.0.1:22520/health          # {"ok":true,"backend":"onejev",...}
+```
+
+**与 omni 共卡 GPU0（默认）的约束**：
+
+- state head 默认 `STATE_GPU_ID=0`，与 `cpp-worker-backend` 共用 GPU0，常驻约 2.6GB；
+- `omni` 必须使用 `LLAMA_SERVER_EXTRA_ARGS=-c 200000 --parallel 10`（`.env` 默认值），
+  256k KV 会把 GPU0 挤爆导致 state head 加载 OOM；
+- **重启 omni 前先 `docker stop omni-llm-state-head`**，等 omni 预分配完 KV 再启动
+  state head；直接 `compose up -d state-head` 可能触发 omni 被 recreate，务必带 `--no-deps`；
+- `STATE_SESSION_CACHE_GB` 必须有上限（默认 `0.5`），否则 flide 会吃光剩余显存。
+
+### 接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `POST` | `/v1/state` | 主接口：传帧/选项，返回 E2 状态 + 置信度 |
+| `GET` | `/health` | 就绪状态、后端数、在途请求与统计（`backend="onejev"`） |
+| `GET` | `/v1/questions?stage=turn` | 当前生效的题集（排错用） |
+
+```bash
+curl -s http://127.0.0.1:22520/v1/state -H 'Content-Type: application/json' -d '{
+  "frames_b64": ["<base64 JPEG>"],
+  "fps": 1.0,
+  "stage": "full",
+  "session_id": "demo"
+}'
+```
+
+返回示例（节选）：
+
+```json
+{
+  "schema_version": "2.1",
+  "state": {"ATTENTION": {"orientation": {"label": "facing_camera", "confidence": 0.71}}},
+  "latency_ms": 220,
+  "model": "OneJev1.6-0.8B",
+  "backend": "onejev",
+  "stage": "full",
+  "n_questions": 14
+}
+```
+
+`stage=turn` 约 13 问，`stage=full` 多 `env.scene` 等共 14 问；`422` 无帧时调用方保留
+上一份 E2，`502/504/503` 表示推理失败/超时/后端未就绪。题集与 schema 槽位对应关系及
+详细响应格式见 [`state_head/README.md`](state_head/README.md)。
+
+### 关键配置（`.env` / compose）
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `STATE_MODEL_DIR` | `onejev-1.6-0.8b` | `checkpoints/` 下的模型子目录 |
+| `STATE_GPU_ID` | `0` | 运行 GPU（默认与 omni 共用 GPU0） |
+| `STATE_HEAD_HOST_PORT` | `22520` | 宿主机映射端口 |
+| `STATE_REPLICAS` | `1` | flide 推理副本数（容器内 `22521+i`） |
+| `STATE_REPLICA_SPREAD` | `0` | 0=所有副本共用 GPU0；1=按副本摊到不同卡（需放开多卡） |
+| `STATE_SESSION_CACHE_GB` | `0.5` | 会话前缀缓存上限，防止共卡挤占 omni 显存 |
+| `STATE_MAX_MEDIA_PX` | `640` | 发前缩图长边（延迟旋钮） |
+| `STATE_TIMEOUT_S` | `3.0` | state head 到 flide 的请求超时 |
+| `STATE_SLOTS` | 空 | 槽位白名单默认值；空=全套 |
+
+---
+
+## 四、Gateway 网页客户端
 
 服务起来后浏览器打开 **`https://<host>:8006/`**（内网机器用 `https://192.168.89.105:8006/`）。
 证书是自签的，浏览器需信任/忽略告警。首页按模式选择：
@@ -123,7 +209,7 @@ docker compose -f docker-compose.cpp.yml down
 
 ---
 
-## 四、命令行客户端 `streaming_chat_demo.py`
+## 五、命令行客户端 `streaming_chat_demo.py`
 
 独立 Python 客户端，直连 gateway 的 `/v1/realtime?mode=video` WebSocket，做文件回放 /
 并发压力测试。后端类型（qwen3omni/minicpm）由服务端 `session.created` 的 `active_model`
@@ -182,30 +268,37 @@ turn#1: TTFT=0.23s in_audio=9.0s in_video=9.0s reply=1.2s (120ch, 240ch/s)
 
 ---
 
-## 五、CI（GitLab）
+## 六、CI（GitLab）
 
-`.gitlab-ci.yml` 构建并推送两个镜像：
+`.gitlab-ci.yml` 构建并推送三个镜像：
 - **`omnillm-cpp-backend`**（worker + 后端：C++ llama 服务 + worker.py + VAD/TurnSense）
 - **`omnillm-gateway`**（gateway 网页入口，不加载模型）
+- **`omnillm-state-head`**（OneJev/Flide typed-question 状态模型 + state head 门面，:22520）
 
 流程：
-1. `svn export svn://svn-local.xmov.ai/repository/AlgModels/OmniLLM/latest ./checkpoints`（按分支映射）
-2. `docker/build-image.sh`（git clone llama.cpp-omni + 模型打包进镜像，默认打包）
-3. `docker compose -f docker-compose.cpp.yml build gateway`
-4. push 两个镜像并打 tag
+1. `svn export svn://svn-local.xmov.ai/repository/AlgModels/OmniLLM/latest ./checkpoints`（按分支映射；
+   含 `qwen3omni-gguf/fsmn-vad-onnx/TurnSense` 与可选的 `onejev-1.6-0.8b/`）
+2. `docker/build-image.sh`（git clone llama.cpp-omni + 模型打包进 cpp 镜像，state 模型单独打包进
+   state-head 镜像；模型缺失时只告警不失败）
+3. `docker build` gateway 镜像
+4. push 三个镜像并打 tag（`omnillm-cpp-backend` / `omnillm-gateway` / `omnillm-state-head`）
 
 ---
 
-## 六、目录结构（关键）
+## 七、目录结构（关键）
 
 ```
 Omni-LLM-Server/
 ├── checkpoints/              # 模型权重（gitignored，CI/SVN 生成）
-├── docker-compose.cpp.yml    # C++ backend 部署（qwen3omni 推荐）
+│   └── onejev-1.6-0.8b/      # OneJev 状态模型（state head，可选）
+├── docker-compose.cpp.yml    # C++ backend + state-head 部署（qwen3omni 推荐）
 ├── docker/Dockerfile.cpp-worker-backend  # 镜像（llama.cpp-omni git clone）
+├── docker/Dockerfile.state-head          # OneJev state head 镜像
 ├── docker/entrypoint-cpp-worker-backend.sh
+├── docker/entrypoint-state-head.sh
 ├── gateway.py                # gateway（网页入口 :8006）
 ├── worker.py                 # worker（转发 :22400）
+├── state_head/               # OneJev/Flide 状态门面（POST /v1/state :22520）
 ├── py_backend/               # PyTorch backend（可选）
 ├── runtime/
 │   ├── half_duplex.py        # VAD+TurnSense 分句状态机

@@ -1,45 +1,21 @@
-# 当前接入方式（2026-11-03）
+# Orchestrator 接入概览
 
-每路 `OrchestratorSession` 持有自己的进程内 InteractionCore `Engine`，源码固定在
-`vendor/interactioncore` submodule。两个 Sink 只向宿主回调入队，IC 不建网络连接。
-编排服务通过 `ORCH_AGENT_GRPC=host:50051` 连接独立的 AgentService/Interact，
-把动作映射为带 session_id/ci/epoch 的 AgentAction，接收状态及 FEEDBACK/ANSWER 文本。
-正文经既有 ActionExecutor → TTS → 浏览器输出；暂停、续播、停播也由宿主执行。
-`playing/stopped` 真实回执负责更新 `apply_playback_active`；Agent 的 done/IDLE 不代表播完。
+每路 `OrchestratorSession` 持有自己的进程内 InteractionCore `Engine`（源码固定在
+`vendor/interactioncore` submodule），两个 Sink 只向宿主回调入队，IC 不建网络连接。
+多模态感知后处理（人脸/AEC/ASR/声纹 → canonical state 与切分控制）固定在
+`vendor/multimodal-state-manager` submodule，宿主只做网络、线程与设备 I/O（见下文
+「感知状态管理」）。编排通过 `ORCH_AGENT_GRPC` 连接独立 AgentService/Interact，
+完整接入约定与轮次语义见 [Agent 接入指南](docs/agent-integration.md) 和
+[决策链路](#决策链路interactioncore--agent默认开)。
 
-首次在其他机器部署前，需先将 InteractionCore 固定提交
-`40921a6c9cff583071aa70c463c65f016607fab2` 发布到 `.gitmodules` 指向的远端，
-并由可获取的分支保留该提交。当前提交尚未发布，直接初始化 submodule 会报
-`not our ref`；本地已有副本不能替代这个部署前置。
-
-从仓库根目录初始化和安装：
+从仓库根目录初始化并安装（`xmov-spkv` 为强制依赖，来自内部 PyPI）：
 
 ```bash
 git submodule update --init --recursive
 python -m pip install -r orchestrator/requirements.txt
 ```
 
-安装完成后，按下文[开发/调试启动命令](#开发调试直接起)配置并启动本地完整链路。
-
-部署脚本按自身位置定位仓库和 submodule，用 `ORCH_PY` 选择已配置的解释器。
-不再启动独立 IC 服务，`ORCH_IC_MODE=grpc`、`ic.grpc`、Agent 的 HTTP on_*、
-set_target/callback_ic 及 `/v1/ic/apply_agent` 回写均已退役。完整接入约定见
-[Agent 接入指南](docs/agent-integration.md)。手动 HTTP speak/stop/pause/resume 仍可用于既有工具。
-
-每个真实 ANSWER 建新 ci 并递增 epoch；INSERT/YIELD 复用当前轮标识。
-YIELD 立即使宿主已排队旧文本失效，保留 Agent 上下文；END 清上下文且保留 RPC。
-视觉快照通过空 transcript 的 ANSWER/vlm 更新，活动轮期间复用标识；END 后视觉更新
-提高 epoch。断流后当前客户端终止、清本地活动轮，不重放旧动作；下一真实 ANSWER 或新宿主会话创建新 RPC。
-协议源与生成命令见 [agent_protocol/README.md](../agent_protocol/README.md)。
-
-## 验证
-
-```bash
-python -m pytest orchestrator/tests/test_agent_integration.py -q
-# 可选：对实际 Agent 服务源码执行可控 Runtime 的独立进程 loopback
-AGENT_TEST_SOURCE=../openai-agent-demo AGENT_TEST_PYTHON=/path/to/agent/python \
-  python -m pytest orchestrator/tests/test_agent_integration.py -q
-```
+生产脚本与感知层约定见下文；本地联调见「开发/调试：直接起」。
 
 ---
 
@@ -74,9 +50,32 @@ AGENT_TEST_SOURCE=../openai-agent-demo AGENT_TEST_PYTHON=/path/to/agent/python \
  WebSocket      WebSocket      gateway :8006     gRPC
 ```
 
-**音频链路顺序：`mic → AEC → {ASR, OmniLLM}`**。
+**音频链路顺序：`mic → AEC → {连续原始音频扇出, StateManager → 仅真实语音 ASR 上行}`**。
 AEC 只调一次，扇出在其后 —— 绝不两路各自调 AEC（它是有状态流式算法，
 状态会被破坏）。
+
+### 感知状态管理（`vendor/multimodal-state-manager`）
+
+感知后处理由独立包 `MultiModalStateManager` 完成（`orchestrator` 通过
+[`_vendor.py`](_vendor.py) 把 `vendor/multimodal-state-manager` 挂到 `sys.path`；
+`orchestrator/speaker.py`、`asr/lip_cut.py`、`asr/lip_confirm.py`、`asr/spk_cut.py`
+保留为兼容导出 shim）。说明见
+[包 README](../vendor/multimodal-state-manager/README.md) 与
+[算法文档](../vendor/multimodal-state-manager/docs/algorithm.md)。
+
+- **输入**：人脸服务原始响应（旧 `state` + `robot-multi-v2` `faces[]`）、后-AEC 音频块、
+  ASR WebSocket 原始消息、AEC 感知窗口、声纹 `xmov-spkv` 推理结果。
+- **输出**：canonical 事件（`face.*` / `asr.*` / `asr.speaker`）、逐块音频路由决策
+  （`asr` 真实发送 / `hold` 暂压 / `none` 丢弃）与切分动作（`EndUtterance` / `CutSegment`）。
+- **不向 ASR 发送静音**：非说话音频直接丢弃，不补零；说话真正结束时宿主根据
+  `EndUtterance` 发送 `{"is_speaking": false}` 收句。`AsrTimeline` 维护会话采样轴 ↔
+  ASR 流局部时间映射。
+- **切分/重叠**：有人脸模式只看逐脸 `speaking`（闭嘴保持 + 新说话人确认）决定换人，
+  声纹只做换人边界观察；多人持续同时说话段内粘滞不切分，并向 IC 覆盖
+  `overlap.detected=true / overlap_prob=1.0`。
+- **录制不受影响**：音视频转储、播放、Omni、声纹环形缓冲都消费门控前的连续原始音频。
+- **强制依赖**：`xmov-spkv` 已写入 `orchestrator/requirements.txt`；启动脚本会检查两个
+  submodule、旧安装遮蔽和 `spkv` 可导入。
 
 ---
 
@@ -84,7 +83,8 @@ AEC 只调一次，扇出在其后 —— 绝不两路各自调 AEC（它是有�
 
 ### 依赖
 
-从仓库根目录初始化并安装当前 IC、Agent 和 TTS 所需依赖：
+从仓库根目录初始化并安装当前 IC、Agent、感知包和 TTS 所需依赖（`xmov-spkv` 为声纹感知
+强制依赖，来自内部 PyPI）：
 
 ```bash
 git submodule update --init --recursive
@@ -97,37 +97,54 @@ python -m pip install -r orchestrator/requirements.txt
 
 ### 生产：用对应的启动脚本
 
-脚本按自身位置定位仓库，保留各台机器原有的解释器、日志和音视频转储目录。
-运行前先初始化 submodule，并用该机 `ORCH_PY` 指定的解释器安装依赖。
+脚本按自身位置定位仓库，默认解释器为
+`/home/dujing/miniconda3/envs/py310/bin/python`（`ORCH_PY` 可覆盖）。运行前先初始化
+两个 submodule，并用该解释器安装依赖；脚本会检查子模块存在性、旧 `interaction` 安装
+遮蔽和 `xmov-spkv` 可导入，缺失则直接报错退出。
 
-| 脚本 | 默认解释器 | Agent gRPC |
-|---|---|---|
-| `orchestrator/run_orch_105.sh` | `/home/dujing/miniconda3/envs/orch105/bin/python` | `192.168.89.103:50051` |
-| `orchestrator/run_orch_106.sh` | `/home/dujing/miniconda3/envs/py310/bin/python` | `192.168.89.102:50051` |
+| 脚本 | 默认端口 | 用途 | 人脸服务 | Agent gRPC |
+|---|---|---|---|---|
+| `orchestrator/run_orch_robot.sh` | `8106` | 106 机器人编排（默认 `ORCH_SPEAKER_VERIFY=1`、`ORCH_ASR_LIP_GATE=apply`、`robot-multi-v2` 多脸） | `106:8775` | `192.168.89.102:50051` |
+| `orchestrator/run_orch_screen.sh` | `8100` | 106 大屏生产编排（`ORCH_PORT=8101` 启动影子实例） | `106:8768` | `192.168.89.102:50051` |
+| `orchestrator/run_orch_agv.sh` | `8103` | AGV 编排 | `106:8773` | `192.168.89.103:50051` |
+| `orchestrator/run_orch_agv_gate.sh` | `8105` | AGV Lip-Gate 实验实例（只开音频门控） | `106:8773` | `192.168.89.103:50051` |
 
 ```bash
-setsid nohup bash orchestrator/run_orch_106.sh </dev/null >/dev/null 2>&1 &
+cd /data/megastore/Projects/DuJing/code/omni-llm-server
+setsid -f bash orchestrator/run_orch_robot.sh </dev/null >/dev/null 2>&1
 
-# 影子实例：端口、106 的日志文件名随 ORCH_PORT 变化
-ORCH_PORT=8101 bash orchestrator/run_orch_106.sh
+# 大屏影子实例：端口、日志文件名随 ORCH_PORT 变化
+ORCH_PORT=8101 bash orchestrator/run_orch_screen.sh
 # 使用其他 Agent 服务或解释器
 ORCH_AGENT_GRPC=192.168.89.103:50051 ORCH_PY=/path/to/python \
-  bash orchestrator/run_orch_106.sh
+  bash orchestrator/run_orch_screen.sh
 ```
 
-IC 始终在宿主进程内，每会话一份 Engine；`run_ic_105.sh/run_ic_106.sh`
-已退役，不能再切换独立 IC gRPC 模式。Agent 目标必须提供 AgentService/Interact。
+重启时按监听端口确认 PID 后再 `kill -TERM <PID>`（勿用 `pkill -f` 匹配共享命令行）：
 
-两台脚本均默认开启 `ORCH_OMNI_DESCRIBE=1`，用 OmniLLM 提供两阶段描述，
+```bash
+kill -TERM $(ss -ltnp | grep ':8106' | sed -E 's/.*pid=([0-9]+).*/\1/')
+setsid -f bash orchestrator/run_orch_robot.sh </dev/null >/dev/null 2>&1
+```
+
+默认日志文件在仓库根目录：机器人 `orch-robot-8106.log`、大屏 `orch106-8100.log`、
+AGV `orch106-agv-8103.log` / `orch106-agv-8105.log`（`ORCH_LOG_FILE` 可覆盖）。
+
+IC 始终在宿主进程内，每会话一份 Engine；独立 IC gRPC 模式与 `run_ic_*` 已退役。
+Agent 目标必须提供 AgentService/Interact。机器人/大屏脚本默认开启
+`ORCH_OMNI_DESCRIBE=1`，用 OmniLLM 提供两阶段描述，
 `transcript` 和 `vlm` 通过 canonical gRPC 协议分别传递。
 直接运行 Python 时描述功能默认关闭，可按需要显式设置。
 
-### state head（带置信度的 E2 状态，默认关）
+### state head（OneJev 带置信度的 E2 状态，默认关）
 
 `ORCH_STATE_HEAD=1` 时，编排**按独立定时器**（默认 1s）请求旁挂容器
-`omnillm-state-head:22520`（`POST /v1/state`）：那边用轻量 typed-question 模型
-一次回答 **16 个 closed-enum 问题**（`stage=full`，schema §3 的枚举槽位全部
-在内），直接给出 `Social_State_Schema_v2_1_Lite` 的 E2（`{label, confidence}`）。
+`omnillm-state-head:22520`（`POST /v1/state`）：模型为 **OneJev 1.6-0.8B**（Flide 推理），
+用 typed-question 一次回答 13~14 个 closed-enum 问题（`stage=full` 含 `env.scene` 共 14 问，
+schema §3 的枚举槽位全部在内），直接给出 `Social_State_Schema_v2_1_Lite` 的 E2
+（`{label, confidence}`）。模型部署、接口与参数见根目录
+[README 的 OneJev 章节](../README.md#三onejev-状态模型state-head可选) 与
+[`state_head/README.md`](../state_head/README.md)。
 
 两条链**各自独立、互不等待**：
 
@@ -141,7 +158,7 @@ IC 始终在宿主进程内，每会话一份 Engine；`run_ic_105.sh/run_ic_106
 | 配置 | 默认 | 说明 |
 |---|---|---|
 | `ORCH_STATE_HEAD` | `0` | 总开关；0 = 与今天逐字节一致的纯文本 E0 |
-| `ORCH_STATE_URL` | `http://127.0.0.1:22520` | 105 跑编排时写 `http://192.168.89.106:22520` |
+| `ORCH_STATE_URL` | `http://127.0.0.1:22520` | 跨机跑编排时填 `http://192.168.89.106:22520` |
 | `ORCH_STATE_INTERVAL_S` | `1.0` | **Jev 独立节拍**（秒）；`0` = 关，退回跟随文本触发 |
 | `ORCH_STATE_STAGE` | `full` | 每拍请求的 stage；`full` 才含 `env.scene` |
 | `ORCH_STATE_TIMEOUT_S` | `0.8` | 超时丢弃本轮 state（文本那条不受影响） |
@@ -153,8 +170,8 @@ IC 始终在宿主进程内，每会话一份 Engine；`run_ic_105.sh/run_ic_106
 | `ORCH_STATE_SLOTS` | 空 | **槽位白名单**：空/`all`/`*` = 问全套（14 题）。非空只作**回滚**用 |
 | `ORCH_TEXT_DESC_ONLY` | `1` | Omni 只出两行描述（要求 state head 开且白名单为空） |
 | `ORCH_OMNI_DESC_ONLY_MAX_NEW_TOKENS` | `32` | 两行的硬截断 |
-| `ORCH_OMNI_DELTA_INTERVAL_S` | `10` | 文本心跳间隔（主路径仍是 VAD 断句点触发） |
-| `ORCH_OMNI_DELTA_ALWAYS` | `0` | `0` = 心跳只在静默时补（文本不再负责动作） |
+| `ORCH_OMNI_DELTA_INTERVAL_S` | `1.0` | 文本定时触发间隔（OCR/视觉描述轮） |
+| `ORCH_OMNI_DELTA_ALWAYS` | `1` | 默认定时触发不看语音活动；`0` = 仅在静默时补 |
 
 `ORCH_TEXT_DESC_ONLY=1` 与 `ORCH_STATE_SLOTS` 非空**互斥**：文本已经不答枚举，
 白名单留着会出现"E2 没问、文本也没答"的空洞 —— 代码里有护栏（告警 + 按全量问）。
@@ -164,36 +181,22 @@ IC 始终在宿主进程内，每会话一份 Engine；`run_ic_105.sh/run_ic_106
 画面 ⇒ `null`。`person_visible` 在编排侧做**两拍滞回**，1Hz 采样不会让 8 键
 来回跳。
 
-**回滚**：`ORCH_STATE_INTERVAL_S=0` + `ORCH_TEXT_DESC_ONLY=0` +
-`ORCH_STATE_SLOTS=attn.gaze,beh.activity,rel.person_count,rel.interaction`
-（需同时用回旧 state-head 镜像，题集已变）。服务端的 `STATE_SLOTS` 必须与
-请求一致 —— 编排侧每次都带，以请求为准。
-
-服务端：
-
-```bash
-cd /data/megastore/Projects/DuJing/code/MiniCPM-o-Demo
-docker compose -f docker-compose.cpp.yml --profile state-head up -d state-head
-curl -s http://127.0.0.1:22520/health          # {"ok":true,"backend":"onejev",...}
-```
-
-⚠️ 两者**共用 omni 的 GPU0**：重启 `omni-llm-cpp-backend` 之前先
-`docker stop omni-llm-state-head`，等 omni 预分配完 KV 再起回来。
-
-连续失败 5 次后客户端熔断 30s（期间行为 = `ORCH_STATE_HEAD=0`），半开自动恢复。
+服务端启动、接口与 GPU0 共卡约束见根目录
+[README 的 OneJev 章节](../README.md#三onejev-状态模型state-head可选)；scheduled
+请求连续失败 5 次后客户端熔断 30s（期间行为 = `ORCH_STATE_HEAD=0`），半开自动恢复。
 离线契约测试：`python -m orchestrator.tests.test_state_merge`。
 
-人脸默认走 `http://192.168.89.105:8767`，按会话隔离，105/106 共用服务额度。
-`ORCH_FACE_SERVICE_URL=` **显式置空**才会回到本地 provider；106 的本地 `.so`
+人脸服务地址按启动脚本区分：机器人 `106:8775`、大屏 `106:8768`、AGV `106:8773`，
+由 `ORCH_FACE_SERVICE_URL` 指定（缺省值见各脚本）；按会话隔离。
+`ORCH_FACE_SERVICE_URL=` **显式置空**才会回到本地 provider；本地 `.so`
 持有进程级状态，仅适合单会话，并需配置 `ORCH_FACE_DB/ORCH_FACE_MODELS`。
-105 当前没有可用本地库，置空时应同时设置 `ORCH_ENABLE_FACE=0`。
 
 脚本同时保留算法 AEC 的设备延迟、音视频转储、HTTPS 证书和运行参数诊断；
 `ORCH_SSL_CERT/ORCH_SSL_KEY` 成对覆盖证书。未找到证书时会告警并以 HTTP 启动。
 
 ```bash
-tail -20 /data/megastore/Projects/DuJing/code/orch-dumps/105/orch105.log
-tail -20 /data/megastore/Projects/DuJing/code/MiniCPM-o-Demo/orch106-8100.log
+tail -20 /data/megastore/Projects/DuJing/code/omni-llm-server/orch-robot-8106.log
+tail -20 /data/megastore/Projects/DuJing/code/omni-llm-server/orch106-8100.log
 # 启动横幅列出 Agent gRPC、人脸、解释器、转储、描述与证书配置
 # 期望：能力: aec=True asr=True omni=True tts=True face=True downstream=omni
 #       HTTPS 已启用：https://0.0.0.0:8100
@@ -388,24 +391,24 @@ libsdk_stream.so 的 ABI 版本与 g1face 不符时也会在加载时抛错，�
 export ORCH_DUMP_AUDIO="$CODE/orchdump/s"
 ```
 
-设了就会在**会话结束时**把输入落盘（不设 = 零开销）：
+设了就会在**会话结束时**把输入落盘（不设 = 零开销）。成功收尾后默认保留三件：
 
 | 文件 | 内容 |
 |---|---|
-| `s-<sid>-mic.wav` | 原始麦克风（**含回声**） |
-| `s-<sid>-ref.wav` | 已按 D 补偿的参考轨（喂给 AEC 的那份） |
-| `s-<sid>-raw.wav` | **未补偿**的原始参考轨（测 D 必须用这个） |
-| `s-<sid>-aec.wav` | AEC 输出 |
-| `s-<sid>-face.mjpeg` + `.tsv` | 25fps 人脸帧，**原样存的 JPEG** |
-| `s-<sid>-omni.mjpeg` + `.tsv` | 1fps Omni 帧 |
+| `s-<sid>-raw.mkv` | 原始视频（`-c:v copy`，逐字节等于算法看到的帧）+ 原始音轨（优先 8 声道输入，无 8ch 时退回 AEC 后单声道 / mic）；可直接作为 `orchestrator_replay.py --video` 输入 |
+| `s-<sid>-raw8.flac` | 与 mkv 音轨同一份 8 声道原始输入（16k，ch2-5=mic，ch6-7=farend），便于抽通道/量电平（`ORCH_KEEP_RAW8=0` 关闭） |
+| `s-<sid>-aec.wav` | AEC 之后的单声道（**ASR/Omni 实际输入**），排查“ASR 听到了什么”播这条（`ORCH_KEEP_AEC=0` 关闭） |
+
+中间文件 `-mic.wav` / `-raw.tsv` / `-raw.mjpeg` 在 mux 成功后自动删除；
+`-face.mjpeg` / `-omni.mjpeg` / `-omni.tsv` 默认不写（`ORCH_KEEP_WAV=1`、
+`ORCH_KEEP_RAW_MJPEG=1`、`ORCH_KEEP_FACE_MJPEG=1` 可按需保留）。浏览器麦/未送
+`pcm8_base64` 的会话没有 8ch，mkv 音轨自动退回 AEC 后单声道（`ORCH_DUMP_MUX_AUDIO`
+可显式选 `auto/raw8/aec/mic`）。
 
 `<sid>` 就是网页状态栏显示的**会话 id** —— 网页上看到哪个，就去
 `orchdump/` 里找哪个。
 
-⚠️ **会话进行中不会有文件**，是 `close()` 时才写。
-⚠️ 视频存的是 **MJPEG 不是 mp4**：发给 Omni/face 的就是原始 JPEG 字节，
-转 mp4 要重编码（有损）且丢掉逐帧时间对应，没法复现问题。要看的话自己转：
-`ffmpeg -i s-x-face.mjpeg out.mp4`。
+⚠️ **会话进行中不会有最终文件**，是 `close()` 时才写（视频转储本身边收边写中间文件）。
 
 ---
 
@@ -441,14 +444,21 @@ export ORCH_AGENT_GRPC="127.0.0.1:50051"
 python -m pip install -r orchestrator/requirements.txt
 ```
 
-IC 源码由 `vendor/interactioncore` 的 gitlink 固定，安装时包含 editable
-依赖；Agent 协议生成代码随 `agent_protocol/` 分发。gRPC/protobuf 运行库与生成工具
+IC 源码由 `vendor/interactioncore` 的 gitlink 固定，通过 `orchestrator/_vendor.py`
+把源码目录加入 `sys.path`（不需要 `pip install -e`，旧的 editable 安装若存在需先卸载）；
+Agent 协议生成代码随 `agent_protocol/` 分发。gRPC/protobuf 运行库与生成工具
 版本由 `orchestrator/requirements.txt` 固定，TTS proto 仍在 `protos/`。
 
 IC 导入/构造失败时，宿主会告警并退回 OmniLLM 回复；描述模式下这一退路可能没有回复，
 因此必须查看日志并修复依赖。Agent 断流会停止本轮输出，不重放旧动作；
 之后新的真实 ANSWER 可建立新 RPC。主动关闭 IC 使用 `ORCH_INTERACTION=0`，
 同时关闭 `ORCH_OMNI_DESCRIBE`，以启用 OmniLLM 直接对话。
+
+每个真实 ANSWER 建新 ci 并递增 epoch；INSERT/YIELD 复用当前轮标识。
+YIELD 立即使宿主已排队旧文本失效，保留 Agent 上下文；END 清上下文且保留 RPC。
+视觉快照通过空 transcript 的 ANSWER/vlm 更新，活动轮期间复用标识；END 后视觉更新
+提高 epoch。断流后当前客户端终止、清本地活动轮，不重放旧动作；下一真实 ANSWER 或新宿主会话创建新 RPC。
+协议源与生成命令见 [agent_protocol/README.md](../agent_protocol/README.md)。
 
 ### 感知状态与打断探针
 
@@ -458,17 +468,16 @@ VLM 八键快照写入 `apply_vision`。缺失值不覆盖 IC 原状态，解析
 P05 的 barge 状态机使用 `DecisionProbe` 获取打断判据。宿主默认构造探针，
 `DECISION_BASE_URL` 未设时使用 IC 包默认 `http://192.168.89.101:8094`。
 `ORCH_IC_DECISION_PROBE=0` 仅供排障，关闭后缺少探针判据。
-旧软打断分支的 `ORCH_IC_SOFT_INTERRUPT` 等变量不再配置当前固定版本的 Engine。
 
 ### VLM 描述随 ASR 进入 Agent
 
 `ORCH_OMNI_DESCRIBE=1` 时，OmniLLM 用作描述器。IC 首次切入 GREET 触发
-起点 full 描述；后续每轮输出完整八键快照，ASR 断句点触发，默认 10 秒心跳兜底。
+起点 full 描述；后续每轮输出完整八键快照，ASR 断句点触发，默认 1s 定时触发
+（`ORCH_OMNI_DELTA_INTERVAL_S`，`ORCH_OMNI_DELTA_ALWAYS=1` 不限制语音活动）。
 描述异步生成，不阻塞当前 ASR 话轮；无新鲜视频帧时不触发，避免旧画面被模型编造续写。
 
 `AgentAction.transcript` 始终为 ASR 字符串，视觉通过独立的 `vlm` 字段发送。
-视觉快照对应空 transcript 的 ANSWER，仅更新上下文。旧
-`ORCH_AGENT_TRANSCRIPT_MODE=legacy/dual/dict` 载荷开关已退役。
+视觉快照对应空 transcript 的 ANSWER，仅更新上下文。
 
 ---
 
@@ -790,75 +799,9 @@ ASR（正是我们要修的故障）。
 
 回归护栏：`tests/test_bargein_ref.py`。
 
-### ⚠️⚠️ 声学延迟 D 必须准到 ±5ms（算法 AEC 的生死线）
+### 声学延迟 D（仅服务端算法 AEC 的旧路径需要）
 
-实测（`tests/test_aec_live_fidelity.py`，真实 AEC 服务）：
-
-| 补偿 D | 回声抑制 |
-|---|---|
-| 84ms（真值） | **12.6 dB** |
-| 90ms | 2.5 dB |
-| 250ms（旧默认值） | **0.3 dB**（等于完全不工作） |
-
-**容忍窗只有约 ±5ms** —— 差 6ms 就从 12.6dB 掉到 2.5dB。所以：
-
-- 服务端**不做**时延对齐（`SD_AEC` 是硬编码的 ONNX 模型；仓库里的
-  `GCCPHATDelayEstimator`/`LinearAEC` 在流式路径中是死代码，唯一"对齐"
-  是 alpha predictor 里 k=10 帧 ≈100ms 的学习式 lookback）。
-  **所以调用方必须自己保证样本级预对齐** —— 这正是 `RefTrack` 的职责。
-
-#### D 现在是**每台设备一个固定常量**，离线测一次
-
-落位时刻由浏览器承诺之后（见上文），D 里**只剩**「扬声器→麦克风的物理
-延迟 + 设备音频 I/O 缓冲」这一小块：网络往返、浏览器主线程抖动、mic 在途
-积压都不再计入。既然是个设备常量，就没有理由在运行时去猜。
-
-**运行时自适应已废弃**（`AcousticDelayTracker` 从实时路径撤下，搬到
-`orchestrator/tools/delay_estimate.py`）。原因是它在真机上收敛不了，且
-失败模式很糟：回声弱时 GCC-PHAT 找不到真峰，偶尔噪声凑出一个假峰就被
-**立刻采纳**，D 从此钉死在错值上、回声再也消不掉 —— 日志实录
-「声学延迟自适应: 4000 → 1 采样（0ms）」，此后表现为"长回复好好地说着，
-突然就无法打断、开始识别自己说的话了"。
-
-测法：
-
-```bash
-# ① 开着四路转储跑一轮真实会话（算法服务 AEC、外放、别戴耳机）
-ORCH_DUMP_AUDIO=/tmp/orchdump/s python -m orchestrator.main --port 8100
-
-# ② 用 dump 算 D，并让真实 AEC 在 D±10ms 上验证它
-python -m orchestrator.tests.measure_delay \
-    --mic /tmp/orchdump/s-xxxx-mic.wav \
-    --raw /tmp/orchdump/s-xxxx-raw.wav \
-    --verify-url ws://192.168.88.253:30255/ws/asr_frontend
-
-# ③ 把打印出来的 ORCH_AEC_DEFAULT_DELAY_MS 写进服务端环境变量
-```
-
-⚠️ 必须用 `-raw.wav`（**未补偿**的原始参考轨）。`-ref.wav` 是喂给 AEC 的
-那一份（已按 D 补偿），拿它互相关只能得到**残差**。
-⚠️ dump 必须是本次改动之后重新采的 —— 改动前落位误差是变化的，单个 D
-吸收不了，脚本会报出很大的散度（这本身就是有用的诊断）。
-
-前端会显示 D 的来源（已实测 / 默认值）。**显示"默认值（未实测）"时算法
-AEC 基本不会生效**，别把它当成一个正常数字。
-
-### farend 量纲（应当归一化，但别高估其影响）
-
-TTS 返回 **int16**（±32768），麦克风是 **[-1,1] float32**。
-`RefTrack.place()` 会归一化 —— 这是"不该靠模型兜底"的正确做法。
-
-⚠️ 但**实测影响很小**（`tests/test_aec_scale_bug.py`，同一段 mic 只改
-farend 量纲）：
-
-| farend | ERLE | 近端保真 |
-|---|---|---|
-| 归一化 [-1,1] | 5.0 dB | +1.1 dB |
-| int16 量纲 | 5.8 dB | +0.3 dB |
-| 放大 100× | 5.9 dB | +0.2 dB |
-
-模型对量纲不敏感。归一化保留，但它**不是**"回声消不掉"的原因 ——
-真正的主因是上面那条 D 对齐（容忍窗 ±5ms）。
+默认链路不需要测 D：生产 `.env` 为 `ORCH_AEC_MODE=browser`（浏览器原生 AEC）；客户端带 `ref_base64` 回采通道时服务端按 D=0 逐采样对齐。只有 `ORCH_AEC_MODE=service` 且客户端不带 ref、走服务端 TTS 参考轨 `RefTrack` 时，才需按设备离线实测 `ORCH_AEC_DEFAULT_DELAY_MS`（容忍窗约 ±5ms，默认 250ms 不生效；`RefTrack.place()` 已归一化 farend 量纲）。工具保留在 `orchestrator/tests/measure_delay.py`（`--raw8 <dump>-raw8.flac`）和 `orchestrator/tools/delay_estimate.py`。
 
 ---
 
@@ -892,7 +835,7 @@ class Downstream(Protocol):
 
 ```bash
 ssh 192.168.89.106
-cd /data/megastore/Projects/DuJing/code/MiniCPM-o-Demo
+cd /data/megastore/Projects/DuJing/code/omni-llm-server
 bash orchestrator/tools/deploy_g1.sh
 ```
 
@@ -925,7 +868,7 @@ bash orchestrator/tools/deploy_g1.sh
 
 ```bash
 # 看服务端日志里的「人脸=」那行（每 5s 一条）—— 档位应随新阈值变化
-grep '人脸=' /data/megastore/Projects/DuJing/code/MiniCPM-o-Demo/orch106-8100.log | tail -3
+grep '人脸=' /data/megastore/Projects/DuJing/code/omni-llm-server/orch106-8100.log | tail -3
 # 例：人脸=HIGH(score=0.832, 面积=0.0359, dwell=18800ms, 身份=LOW)
 ```
 
@@ -968,20 +911,15 @@ grep '人脸=' /data/megastore/Projects/DuJing/code/MiniCPM-o-Demo/orch106-8100.
 ORCH_DUMP_AUDIO=/data/.../orchdump/s python -m orchestrator.main ...
 ```
 
-会话结束时写四个 wav（默认关闭，实时路径零开销）：
+会话结束时默认保留三件（完整说明见上文「音视频转储」）：
 
 | 文件 | 内容 | 用它能判断 |
 |---|---|---|
-| `<前缀>-<sid>-mic.wav` | 浏览器送来的**原始麦克风**（AEC 之前） | 里面有没有回声 |
-| `<前缀>-<sid>-ref.wav` | 我们算的 **farend**（以为在播什么，**已按 D 补偿**） | 与实际播报是否一致、长度对不对 |
-| `<前缀>-<sid>-raw.wav` | **未补偿**的原始参考轨 | 离线测 D（`tests/measure_delay.py` 用它） |
+| `<前缀>-<sid>-raw.mkv` | 原始视频 + 原始音轨（8ch 优先，缺省退回 AEC/mic） | 任意时刻的音画对齐、离线复现 |
+| `<前缀>-<sid>-raw8.flac` | 8 声道原始输入（ch2-5=mic，ch6-7=farend） | 浏览器原始麦克风里有没有回声、离线测 D |
 | `<前缀>-<sid>-aec.wav` | **AEC 输出**（ASR 听的就是这个） | 回声消掉多少 |
 
-波形一比即可定论。真机故障就是这样定位的：`ref.wav` 只有 0.6s 有内容而
-TTS 报了 5.85s → 直接指向 `truncate` bug（见上文）。
-
-⚠️ 测 D 必须用 `-raw.wav`：`-ref.wav` 已按当时的 D 补偿过，拿它互相关只能
-得到残差，不是绝对 D。
+波形一比即可定论；测 D 用 `-raw8.flac`（旧格式仍可用 `--mic` + `--raw` 读）。
 
 ### 收尾时序（易踩）
 
@@ -1022,6 +960,12 @@ python -m orchestrator.tests.test_face \
 # 单元测试（无外部依赖）
 python -m orchestrator.tests.test_clock         # 含 ctx↔会话采样 锚点映射
 python -m pytest orchestrator/tests/test_agent_integration.py -q  # IC + Agent 会话隔离
+# 可选：对实际 Agent 服务源码执行可控 Runtime 的独立进程 loopback
+AGENT_TEST_SOURCE=../openai-agent-demo AGENT_TEST_PYTHON=/path/to/agent/python \
+  python -m pytest orchestrator/tests/test_agent_integration.py -q
+# 感知包与编排感知适配测试
+PYTHONPATH=vendor/interactioncore:vendor/multimodal-state-manager:. \
+  python -m pytest vendor/multimodal-state-manager/tests orchestrator/tests/test_aec_perception_merge.py -q
 python -m orchestrator.tests.test_ref_track     # 含 D 恢复 + 量纲回归护栏
 python -m orchestrator.tests.test_bargein_ref   # 打断 + armed 承诺落位
 python -m orchestrator.tests.check_html         # 前端结构 + 锚点协议发送端
@@ -1037,7 +981,7 @@ python -m orchestrator.tests.test_duplex_sim --scenario turn --anchor armed \
   --wav-b assets/ref_audio/ref_en_dlc_1.wav --d-true-ms 84
 
 # 离线测 D（用 ORCH_DUMP_AUDIO 的 dump；--verify-url 会用真实 AEC 复核）
-python -m orchestrator.tests.measure_delay --mic <-mic.wav> --raw <-raw.wav>
+python -m orchestrator.tests.measure_delay --raw8 <-raw8.flac>
 
 # 视觉两条链同帧对比：Jev（/v1/state 14 问）vs Qwen3-Omni 描述文本
 # 默认用**线上**的 desc-only 两行提示词（直接 import 本包 describe.py，
@@ -1071,12 +1015,17 @@ python -m orchestrator.tests.probe_tts          # 需在 106（要 grpc；proto 
 ## 目录
 
 ```
+vendor/
+  interactioncore/             InteractionCore submodule（每会话进程内策略引擎）
+  multimodal-state-manager/    多模态感知状态管理 submodule（MultiModalStateManager）
+
 orchestrator/
   main.py              FastAPI WS 服务（会话装配、收尾编排）
-  session.py           OrchestratorSession —— 串起所有流水线
+  session.py           OrchestratorSession —— 串起所有流水线，并把感知输入/动作接入 StateManager
+  _vendor.py           把两个 vendor submodule 挂到 sys.path
   clock.py             SampleClock / AudioFrame / TrackBuffer
   protocol.py          浏览器 ↔ 服务端的 WS 协议
-  config.py            配置（外部服务地址走环境变量）
+  config.py            配置（外部服务地址走环境变量；映射为 ManagerConfig）
   metrics.py           指标（延迟滑动窗口 + 计数器）
   audio/
     resample.py        有状态重采样（24k→16k，跨块保相位）
@@ -1085,18 +1034,21 @@ orchestrator/
   calibrate_endpoint.py /v1/calibrate 独立校准通道
   delay_store.py       D 的持久化（新旧值差 >150ms 直接覆盖，不做滑动平均）
   aec/client.py        AEC WebSocket 客户端
-  asr/client.py        ASR 客户端 + 消息解析
+  asr/client.py        ASR WebSocket 传输（真实音频 push + is_speaking=false 收句/切分）
+  asr/lip_cut.py       / lip_confirm.py / spk_cut.py：兼容导出 shim（实现在感知包）
   omni/client.py       OmniLLM 客户端（复用 StreamingChatClient）
   tts/client.py        TTS 客户端（同步 stub + 线程池）+ MockTtsClient
   face/
     g1face_provider.py 适配 G1 仓库的官方 g1face 包（不自己绑 ctypes）
+    remote_provider.py 远端人脸服务（8775 robot-multi-v2 等），规范化委托感知包
     worker.py          专用线程 + 有界队列
     signals.py         数据契约
-  downstream/          下游接口契约 + 确定性桩
+  speaker.py           兼容导出 shim（RingBuffer / SpeakerTracker 在感知包，依赖 xmov-spkv）
+  downstream/          下游接口契约 + 确定性桩（事件/IC 参数映射委托感知包 IcAdapter）
   actions/executor.py  执行 action（TTS 合成、播放、取消、armed 承诺落位）
   tools/
     delay_estimate.py  声学延迟估计（GCC-PHAT）—— **离线**，实时路径已不用
   tests/               验证脚本与实测记录
     test_duplex_sim.py 全双工仿真（假浏览器 + 合成回声；armed vs legacy 对照）
-    measure_delay.py   离线测 D（用 ORCH_DUMP_AUDIO 的 mic/raw dump）
+    measure_delay.py   离线测 D（用 ORCH_DUMP_AUDIO 的 raw8.flac，旧 mic/raw 仍可读）
 ```
