@@ -300,6 +300,23 @@ DownstreamEvent = Union[
     PlaybackReceipt, Tick,
 ]
 
+# 感知事件统一定义在 vendor/multimodal-state-manager；宿主只保留编排专有事件
+# （Omni*/PlaybackReceipt/Tick）和出站动作。这里覆盖同名符号，让宿主与下游
+# 使用同一套 canonical dataclass。
+from multimodal_state_manager.types import (  # noqa: E402
+    AsrFinal as AsrFinal, AsrPartial as AsrPartial,
+    AsrSpeakerUpdate as AsrSpeakerUpdate, AsrStateUpdate as AsrStateUpdate,
+    AsrTurnSense as AsrTurnSense, FaceIdentity as FaceIdentity,
+    FaceLipState as FaceLipState, FaceState as FaceState,
+    FaceWake as FaceWake,
+)
+DownstreamEvent = Union[
+    AsrPartial, AsrFinal, AsrTurnSense, AsrStateUpdate, AsrSpeakerUpdate,
+    OmniTurnSense, OmniDelta, OmniResponseDone, OmniDescription, OmniState,
+    FaceWake, FaceIdentity, FaceLipState, FaceState,
+    PlaybackReceipt, Tick,
+]
+
 
 # ====================================================================== #
 #  出站动作（下游 → Orchestrator）

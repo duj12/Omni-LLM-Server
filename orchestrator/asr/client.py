@@ -206,6 +206,10 @@ class AsrClient:
         #: 的收尾帧。所以：在途期间一律用切前 base，收到任一带 ``is_final``
         #: 的帧（文本可空）即出队。
         self._cut_bases: deque = deque()
+        #: 新语义（multi-modal-state-manager）：说话结束发 is_speaking=false
+        #: 触发收尾，不再维护客户端切点轴；这里计数在途收尾帧，避免把中途
+        #: 切分的 is_final 误当成流结束。
+        self._pending_end_frames: int = 0
         #: 是否已经请求「流结束」（``finish()``）。中途切分也会产生
         #: ``is_final`` 消息，接收循环靠这个区分：只有流结束才退出。
         self._ending = False
@@ -268,6 +272,21 @@ class AsrClient:
             return
         self._ending = True
         await self.ws.send(json.dumps({"is_speaking": False}))
+
+    async def send_end_utterance(self) -> bool:
+        """Sentence boundary / speech end: send ``is_speaking=false``.
+
+        The manager owns the session<->ASR timeline; this method only sends the
+        wire frame and tracks in-flight end frames so a mid-stream ``is_final``
+        does not terminate the receive loop.
+        """
+        if self.ws is None:
+            return False
+        self._pending_end_frames += 1
+        await self.ws.send(json.dumps({"is_speaking": False}))
+        self.cuts += 1
+        logger.info("ASR 收句 is_speaking=false（第 %d 次）", self.cuts)
+        return True
 
     async def cut_segment(self) -> bool:
         """让服务端在**当前 VAD 段**处收尾，后续音频继续识别。
@@ -358,16 +377,8 @@ class AsrClient:
                 #    一条 ``mode=-``、空文本、``is_final`` 的帧 —— 收到任一种
                 #    即出队，之后的新段恢复用切点 base。
                 cut_pending = bool(self._cut_bases)
+                end_pending = self._pending_end_frames > 0
                 cut_final = bool(msg.get("is_final")) and not self._ending
-                if cut_final and not str(msg.get("text") or "").strip():
-                    # 空的收尾帧：切分正好落在段末（VAD 已经关过这一段），
-                    # 或文本 final 已经以 ``is_final=false`` 先发过（切点
-                    # 12.4s 的形态）。不喂 tracker —— 它会按「流结束」把状态
-                    # 清零，把刚推给 IC 的高置信快照（完=HIGH）抹掉。
-                    if cut_pending:
-                        self._cut_bases.popleft()
-                    logger.debug("ASR 空收尾帧（中途切分，段已关闭）：跳过")
-                    continue
 
                 # 先归纳状态再回调 —— 这样 on_message 里读 ``asr.state``
                 # 拿到的必然是与本条消息同步的快照。
@@ -377,13 +388,24 @@ class AsrClient:
                 finally:
                     if cut_final and self._cut_bases:
                         self._cut_bases.popleft()
+                    if cut_final and end_pending:
+                        self._pending_end_frames -= 1
 
                 if msg.get("is_final"):
-                    if cut_final:
+                    if cut_final and (cut_pending or end_pending):
                         logger.info(
                             "ASR 段收尾（中途切分 #%d）: text=%r（继续接收）",
                             self.cuts, (msg.get("text") or "")[:30])
                         continue
+                    if cut_final and not self._ending:
+                        # 兼容旧行为：没有在途切分却收到 is_final，按流结束处理
+                        logger.info(
+                            "ASR 流结束: partials=%d finals=%d turnsense=%d cuts=%d",
+                            self.partials, self.finals, self.turnsense_count,
+                            self.cuts,
+                        )
+                        self._end_seen = True
+                        return
                     logger.info(
                         "ASR 流结束: partials=%d finals=%d turnsense=%d cuts=%d",
                         self.partials, self.finals, self.turnsense_count,
@@ -451,451 +473,9 @@ class AsrClient:
         )
 
 
-# ====================================================================== #
-#  状态快照（**由 ASR 服务端计算**，编排层只负责透传）
-# ====================================================================== #
-
-HIGH = "HIGH"
-MEDIUM = "MEDIUM"
-LOW = "LOW"
-NONE = "NONE"
-
-_TIERS = (HIGH, MEDIUM, LOW, NONE)
-
-
-def _opt_str(v) -> Optional[str]:
-    """感知字段的宽容取值：空 / null / 缺失统一归 ``None``（**不是空串**）。
-
-    消费方的判据只能是"有没有值"，所以"没有"必须只有一个表示。
-    """
-    if v is None:
-        return None
-    s = str(v).strip()
-    return s or None
-
-
-def _opt_float(v) -> Optional[float]:
-    try:
-        return float(v) if v is not None else None
-    except (TypeError, ValueError):
-        return None
-
-
-def _opt_bool(v) -> Optional[bool]:
-    if v is None:
-        return None
-    if isinstance(v, bool):
-        return v
-    s = str(v).strip().lower()
-    if s in ("true", "1", "yes"):
-        return True
-    if s in ("false", "0", "no"):
-        return False
-    return None
-
-
-def _tier(v) -> str:
-    """把服务端下发的档位归一成四值之一；未知/缺失 → ``NONE``。"""
-    s = str(v or "").upper()
-    return s if s in _TIERS else NONE
-
-
-@dataclass(frozen=True)
-class AsrState:
-    """一次 ASR 消息带来的状态快照（**值由服务端计算**）。
-
-    字段与取值约定见两份 ``docs/websocket-api.md`` §4（服务端权威），
-    以及 `orchestrator/docs/asr-state.md`（编排层的消费约定）。这里只是
-    服务端 ``state`` 的结构化拷贝：编排层**不再**自己推导档位。
-
-    一轮结束后（下一拍 tick）五个字段一起清空，没有保持窗口。
-    """
-
-    user_speaking_confidence: str = NONE
-    barge_in_confidence: str = NONE
-    transcript: str = ""
-    asr_confidence: str = NONE
-    turn_complete_confidence: str = NONE
-    #: 服务端消息顶层的原始 ``index``（per-VAD 段号）。一句话常被拆成多段，
-    #: 定稿到达时它可能已经跳到下一段；只作为 IC 的输入信号透传，不在这里
-    #: 推导话轮身份。0 = 服务端没给。
-    asr_index: int = 0
-
-    # ---- 感知字段（2026-10-29 起透传，服务端 ``enable_perception=true``）----
-    #
-    # ⚠️ 这些值**只在 ``2pass-offline`` 那一帧里有**（online 帧里服务端发
-    #    ``null``），所以它们描述的是「**刚说完的这一段**」，不是"此刻"。
-    #    段结束后随 `说`/`抢` 一起在两拍里清掉（见 `expire_if_idle`）。
-    #
-    # 全部 ``None`` = 服务端没开感知 / 还没出结果。消费方**必须容忍** None：
-    # 线上两种配置（5 键 / 14 键）并存，判据只能是"这个键有没有值"。
-    language: Optional[str] = None          # 语种码，如 'zh'
-    language_prob: Optional[float] = None
-    language_switch: Optional[bool] = None  # 本段内发生过语种切换？
-    emotion: Optional[str] = None           # 语音情绪标签，如 'neutral'
-    emotion_prob: Optional[float] = None
-    speech_event: Optional[str] = None      # 如 'speech' / 'laugh' …
-    noise: Optional[dict] = None            # {'floor_dbfs','burst':{...},…}
-    overlap: Optional[dict] = None          # {'detected','prob','regions',…}
-    snr_db: Optional[float] = None
-
-    def to_dict(self) -> dict:
-        return {
-            "user_speaking_confidence": self.user_speaking_confidence,
-            "barge_in_confidence": self.barge_in_confidence,
-            "transcript": self.transcript,
-            "asr_confidence": self.asr_confidence,
-            "turn_complete_confidence": self.turn_complete_confidence,
-            "asr_index": self.asr_index,
-            # 感知字段原样带出（IC 只读它认识的键，多出来的键无害；
-            # UI / 调试 / 后续消费方靠它们拿到服务端的感知结果）。
-            "language": self.language,
-            "language_prob": self.language_prob,
-            "language_switch": self.language_switch,
-            "emotion": self.emotion,
-            "emotion_prob": self.emotion_prob,
-            "speech_event": self.speech_event,
-            "noise": self.noise,
-            "overlap": self.overlap,
-            "snr_db": self.snr_db,
-        }
-
-
-class AsrStateTracker:
-    """服务端 ``state`` 的**透传缓存**（不在本地归纳）。
-
-    五个状态量（说 / 抢 / 信 / 完 + ``transcript``）全部由 ASR 服务端算好，
-    放在**每条消息**的 ``state`` 里下发（取值约定见两份
-    ``docs/websocket-api.md`` §4）。客户端只做两件事：
-
-    1. 记住最后一条消息的 ``state``，原样转给 IC / UI；
-    2. 一轮结束后的**下一拍**把快照清成全 ``NONE``。
-
-    第 2 步为什么留在客户端：服务端只在"有消息"时带 ``state``，一句说完
-    （``2pass-offline``）之后它**不会再主动发任何消息**。不清的话 IC 会
-    永远停在最后一条快照上（实测：一轮结束后 ``说``/``抢`` 一直 HIGH）。
-
-    **没有时间保持窗口**（原 ``ORCH_ASR_TURN_HOLD_MS`` 的 1s 保留已删除），
-    但清零要分**两拍**，因为 IC 的 ANSWER 判定需要中间那一拍：
-
-      - offline 那一条：服务端原值（``说``/``抢``=HIGH，``完``=HIGH，带转写）
-      - 下一拍（tick）：``说``/``抢`` → ``NONE``，``完``/``信``/``transcript``
-        **保留** —— 这就是 IC 的 ``fresh_turn → ANSWER`` 依赖的"安静下来但
-        本轮已拍板"快照（见 `tests/test_omni_describe_stage.py` 的说明）
-      - 再下一拍：全部清空
-
-    两拍都是 tick 驱动（各 50ms），不是计时器。
-
-    唯一例外是 ``turnsense=incomplete``：段关了但话没说完，后半句马上就来，
-    这两拍都不发生 —— 否则 IC 会以为一轮已经结束。
-    """
-
-    def __init__(self, config: Optional[AsrConfig] = None) -> None:
-        self.config = config or AsrConfig()
-        self._state = AsrState()
-        #: 收到段末 ⇒ 等 tick 走"安静下来"那一拍
-        self._turn_ended = False
-        #: 已经走过"安静下来"那一拍 ⇒ 下一次 tick 全部清空
-        self._settled = False
-        #: TurnSense 判了 incomplete（话没说完）⇒ 段虽关了但本轮还在继续。
-        #: 用来兜住服务端的一个已知形态：判决帧没有 mode，被当成 offline
-        #: 关段后，**下一条 online 会把已累积的转写清掉**（见 `update`）。
-        self._ts_incomplete = False
-        #: incomplete 窗口开始时的转写前缀 —— 服务端从下一帧起只给后半句，
-        #: 这里把它拼回去，IC / UI 才不会看到一句话从中间被劈开。
-        self._ts_prefix = ""
-
-    # ------------------------------------------------------------------ #
-
-    @property
-    def state(self) -> AsrState:
-        """当前快照 —— 服务端原值（清零那两步除外）。"""
-        return self._state
-
-    def reset_turn(self) -> None:
-        """清空本轮（**仅供测试/显式重置**；生产走 ``expire_if_idle``）。"""
-        self._state = AsrState()
-        self._turn_ended = False
-        self._settled = False
-        self._ts_incomplete = False
-        self._ts_prefix = ""
-
-    # ------------------------------------------------------------------ #
-
-    def update(self, msg: dict) -> AsrState:
-        """吃一条原始 ASR JSON，采纳其中的 ``state``。
-
-        收尾帧（``is_final`` 且空文本）是"流结束"的信号，直接归零 ——
-        服务端那一拍里的值（``说=MEDIUM`` 之类）只是老客户端的兼容残留，
-        不代表当前状态，不能透传给 IC。
-        """
-        mode = str(msg.get("mode") or "")
-        text = str(msg.get("text") or "")
-
-        if msg.get("is_final") and not text.strip():
-            self._state = AsrState()
-            self._turn_ended = False
-            self._settled = False
-            self._ts_incomplete = False
-            self._ts_prefix = ""
-            return self._state
-
-        prev = self._state
-        st = msg.get("state")
-        if isinstance(st, dict) and st:
-            index = int(msg.get("index") or 0)
-            self._state = AsrState(
-                user_speaking_confidence=_tier(st.get("user_speaking_confidence")),
-                barge_in_confidence=_tier(st.get("barge_in_confidence")),
-                transcript=str(st.get("transcript") or ""),
-                asr_confidence=_tier(st.get("asr_confidence")),
-                turn_complete_confidence=_tier(
-                    st.get("turn_complete_confidence")),
-                asr_index=index,
-                language=_opt_str(st.get("language")),
-                language_prob=_opt_float(st.get("language_prob")),
-                language_switch=_opt_bool(st.get("language_switch")),
-                emotion=_opt_str(st.get("emotion")),
-                emotion_prob=_opt_float(st.get("emotion_prob")),
-                speech_event=_opt_str(st.get("speech_event")),
-                noise=st.get("noise") if isinstance(st.get("noise"), dict) else None,
-                overlap=(st.get("overlap")
-                         if isinstance(st.get("overlap"), dict) else None),
-                snr_db=_opt_float(st.get("snr_db")),
-            )
-
-        # 服务端已知形态：TurnSense 判决帧没有 mode，被当成 offline 关段，
-        # 于是**下一条 online 帧带着被清空的 transcript / 完=LOW 回来**。
-        # TurnSense 判的是 incomplete（话没说完），此时把上一拍的转写与
-        # 完档位保留住，避免 IC 看到一句话从中间被劈成两段；之后服务端
-        # 只给后半句，再把判决点之前的转写拼回去。真正的定稿（带文本的
-        # offline / complete）到达时会整体覆盖。
-        if self._ts_incomplete and mode == "2pass-online":
-            if not self._state.transcript and prev.transcript:
-                self._state = replace(
-                    self._state,
-                    transcript=prev.transcript,
-                    turn_complete_confidence=prev.turn_complete_confidence,
-                )
-            elif (self._state.transcript and self._ts_prefix
-                    and not self._state.transcript.startswith(self._ts_prefix)):
-                self._state = replace(
-                    self._state,
-                    transcript=self._ts_prefix + self._state.transcript,
-                )
-
-        # 段末判定：只有「服务端关掉了一个 VAD 段」才需要走清零两步。
-        ts = extract_turnsense(msg)
-        if ts is not None:
-            self._turn_ended = is_turnsense_complete(ts)
-            self._ts_incomplete = (
-                not self._turn_ended
-                and (ts.get("label") == "incomplete"
-                     or ts.get("prediction_id") == 1))
-            if self._ts_incomplete:
-                # 判决帧上的 transcript 还没被清 —— 记下判决点之前的前缀
-                self._ts_prefix = self._state.transcript or prev.transcript
-            else:
-                self._ts_prefix = ""
-        elif mode == "2pass-offline":
-            self._turn_ended = True
-            if text.strip():
-                # 带转写的定稿 = 本轮真正拍板，incomplete 等待结束
-                self._ts_incomplete = False
-                self._ts_prefix = ""
-        elif mode == "2pass-online":
-            # 新的一拍流式帧 ⇒ 上一轮已经过去，取消待清理
-            self._turn_ended = False
-        self._settled = False
-        return self._state
-
-    def expire_if_idle(self) -> None:
-        """周期性推进（tick 每 50ms 调一次）：一轮结束后分两拍清零。
-
-        第一拍只把 ``说``/``抢`` 归零、保留本轮结论（IC 的 ANSWER 靠它），
-        第二拍全部清空。**没有时间保持窗口** —— 两拍都是 tick 驱动。
-        """
-        if not self._turn_ended:
-            return
-        if not self._settled:
-            self._state = AsrState(
-                user_speaking_confidence=NONE,
-                barge_in_confidence=NONE,
-                transcript=self._state.transcript,
-                asr_confidence=self._state.asr_confidence,
-                turn_complete_confidence=self._state.turn_complete_confidence,
-                # 原始段号与 信/完 同档保留一拍，供 IC 推导话轮身份。
-                asr_index=self._state.asr_index,
-                # 感知字段是**本轮结论**（描述刚说完的那一段），与 信/完
-                # 同档保留一拍；下一拍一起清空。
-                language=self._state.language,
-                language_prob=self._state.language_prob,
-                language_switch=self._state.language_switch,
-                emotion=self._state.emotion,
-                emotion_prob=self._state.emotion_prob,
-                speech_event=self._state.speech_event,
-                noise=self._state.noise,
-                overlap=self._state.overlap,
-                snr_db=self._state.snr_db,
-            )
-            self._settled = True
-        else:
-            self._state = AsrState()
-            self._turn_ended = False
-            self._settled = False
-
-
-def parse_confidence(msg: dict) -> Optional[float]:
-    """从 ASR 消息里取平均置信度（``confidence`` **对象**形态）。
-
-    ⚠️ 两个服务端字段不一致，别拿这一个当唯一来源：
-
-      - ``Fun-ASR-deploy``（Python）：online **和** offline 都发 ``confidence``
-        对象 ``{"avg":…, "token":{…}}``
-      - ``asr-2pass``（C++）：只有 offline 发该对象；online 走标量
-        ``online_confidence``（见 :func:`parse_online_confidence`）
-    """
-    conf = msg.get("confidence")
-    if isinstance(conf, dict):
-        avg = conf.get("avg")
-        if isinstance(avg, (int, float)):
-            return float(avg)
-    return None
-
-
-def parse_online_confidence(msg: dict) -> Optional[float]:
-    """取**流式**帧的置信度，兼容两个服务端的字段差异。
-
-    实测：
-
-      - ``asr-2pass``（C++）→ ``online_confidence`` **标量**
-        （如 ``0.7588891983032227``）
-      - ``Fun-ASR-deploy``（Python）→ ``confidence`` **对象**，取其中的 ``avg``
-        （如 ``{"avg": 0.7385, "token": {...}}``）
-
-    ⚠️ 同一个 offline 帧里两个字段**可以同时存在**（31323 实测），所以这里是
-    「先标量、后对象」的有序回退，不是二选一。
-    """
-    scalar = msg.get("online_confidence")
-    if isinstance(scalar, (int, float)):
-        return float(scalar)
-    return parse_confidence(msg)
-
-
-def parse_final(msg: dict) -> dict:
-    """把 2pass-offline 消息的字段规范化（时间戳一律转成毫秒 int）。"""
-    ts = msg.get("timestamp") or []
-    tokens, token_times = [], []
-    if isinstance(ts, list):
-        for item in ts:
-            if isinstance(item, (list, tuple)) and len(item) >= 3:
-                try:
-                    s, e, ch = int(item[0]), int(item[1]), str(item[2])
-                except (TypeError, ValueError):
-                    continue
-                prob = float(item[3]) if len(item) > 3 else 0.0
-                tokens.append(ch)
-                token_times.append((s, e, ch, prob))
-    return {
-        "text": msg.get("text", ""),
-        "confidence": parse_confidence(msg),
-        "tokens": tokens,
-        "token_times": token_times,
-        "start_ms": int(msg.get("start_time", 0) or 0),
-        "end_ms": int(msg.get("end_time", 0) or 0),
-        "index": int(msg.get("index", 0) or 0),
-        "vad_segments": msg.get("vad_segments") or [],
-        "is_final": bool(msg.get("is_final")),
-    }
-
-
-#: turnsense 三分类的顺序（``probabilities`` 归一成数组后按此排列）
-TURNSENSE_LABELS = ("complete", "incomplete", "invalid")
-
-
-def _normalize_probabilities(probs) -> list:
-    """把 turnsense 的 ``probabilities`` 归一成 ``[P(complete), P(incomplete), P(invalid)]``。
-
-    两个服务端类型不同，实测：
-
-      - ``asr-2pass``（C++）→ **数组** ``[0.2126, 0.5752, 0.2121]``
-      - ``Fun-ASR-deploy``（Python）→ **dict**
-        ``{"complete": 0.213, "incomplete": 0.575, "invalid": 0.212}``
-    """
-    if isinstance(probs, dict):
-        out = []
-        for name in TURNSENSE_LABELS:
-            v = probs.get(name)
-            out.append(float(v) if isinstance(v, (int, float)) else 0.0)
-        return out
-    if isinstance(probs, list):
-        return [float(p) for p in probs if isinstance(p, (int, float))]
-    return []
-
-
-def extract_turnsense(msg: dict) -> Optional[dict]:
-    """从任意 ASR 消息里挖出 turnsense 结果，没有则返回 ``None``。
-
-    ⚠️ 实测有**两种到达形态**，都必须认：
-
-      1. **独立消息** —— ``mode == "turnsense"``，自带 ``segment_start`` /
-         ``segment_end``。VAD 切分出**完整语音段**时走这条。
-      2. **嵌在 offline 里** —— ``msg["turnsense"]``，**没有** segment 起止。
-         流结束（``is_speaking=false``）时的收尾帧走这条。
-
-    早先只认形态 1，导致真实语音下 turnsense 全部丢失（``mode`` 分支成了死代码）。
-    """
-    if str(msg.get("mode") or "") == "turnsense":
-        ts = msg
-    else:
-        ts = msg.get("turnsense")
-        if not isinstance(ts, dict):
-            return None
-
-    # 嵌入形态没有 segment 起止 —— 用宿主 offline 消息的 start_time/end_time 补
-    seg_start = ts.get("segment_start", msg.get("start_time", 0))
-    seg_end = ts.get("segment_end", msg.get("end_time", 0))
-
-    pred = ts.get("prediction_id")
-    return {
-        "label": str(ts.get("label") or ""),
-        "prediction_id": int(pred) if isinstance(pred, (int, float)) else None,
-        "probabilities": _normalize_probabilities(ts.get("probabilities")),
-        "segment_start_ms": int(seg_start or 0),
-        "segment_end_ms": int(seg_end or 0),
-        "speech_duration_s": float(ts.get("speech_duration", 0.0) or 0.0),
-    }
-
-
-def parse_turnsense(msg: dict) -> dict:
-    """规范化**独立** turnsense 消息（``mode == "turnsense"``）。
-
-    ⚠️ ``probabilities`` 实测是 **3 元素数组**（C++ 服务端），不是 dict；
-    Python 服务端给的是 dict —— 两者都由 :func:`_normalize_probabilities` 归一。
-    顺序对应 complete / incomplete / invalid（由 label 反推校验）。
-
-    需要同时兼容「嵌在 offline 里」的形态时请用 :func:`extract_turnsense`。
-    """
-    ts = extract_turnsense(msg)
-    if ts is None:
-        return {
-            "label": "",
-            "prediction_id": None,
-            "probabilities": [],
-            "segment_start_ms": 0,
-            "segment_end_ms": 0,
-            "speech_duration_s": 0.0,
-        }
-    return ts
-
-
-def is_turnsense_complete(ts: Optional[dict]) -> bool:
-    """turnsense 是否判为「语义完整」。
-
-    ``label`` 优先；缺失时回退到 ``prediction_id == 0``（C++ 的数值编码）。
-    """
-    if not ts:
-        return False
-    if ts.get("label"):
-        return ts["label"] == "complete"
-    return ts.get("prediction_id") == 0
+# 状态快照与解析器统一实现在 vendor/multimodal-state-manager（避免双份实现）
+from multimodal_state_manager.asr.state import (  # noqa: E402,F401
+    HIGH, LOW, MEDIUM, NONE, AsrState, AsrStateTracker, extract_turnsense,
+    is_turnsense_complete, parse_confidence, parse_final,
+    parse_online_confidence, parse_turnsense,
+)

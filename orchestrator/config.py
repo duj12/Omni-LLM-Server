@@ -589,9 +589,10 @@ class Settings:
     #: 声纹发现换人边界后暂压音频、等人脸确认换人的最长时间。
     voice_boundary_hold_ms: int = field(default_factory=lambda: int(
         os.environ.get("ORCH_VOICE_BOUNDARY_HOLD_MS", "1600")))
-    #: 声纹候选触发到真实换人边界的提前量（滑窗检测有固有滞后）。
+    #: 声纹候选触发到真实换人边界的提前量（800ms 窗/250ms hop 在音频采样
+    #: 网格上确定性取值，8637 实测候选 33.42s、真实边界约 33.0s）。
     voice_boundary_lead_ms: int = field(default_factory=lambda: int(
-        os.environ.get("ORCH_VOICE_BOUNDARY_LEAD_MS", "250")))
+        os.environ.get("ORCH_VOICE_BOUNDARY_LEAD_MS", "400")))
     #: 人脸先确认换人、声纹候选尚未到达时，暂压音频等待候选的最长时间
     #: （声纹滑窗检测滞后于人脸确认，典型 300ms 左右）。
     voice_boundary_face_wait_ms: int = field(default_factory=lambda: int(
@@ -601,8 +602,8 @@ class Settings:
     #: 照样被识别；这个让背景人声**根本进不了** ASR。
     #:   ``off``    = 关闭（默认，行为不变）；
     #:   ``shadow`` = 音频照发，只统计「本应静音」的时长（灰度观察）；
-    #:   ``apply``  = 真的送静音。
-    #: 设计与非对称风险（失败开放/前导缓冲）见 ``asr/lip_gate.py``。
+    #:   ``apply``  = 只送真实语音，静音直接丢弃；说话结束发 is_speaking=false。
+    #: 设计与非对称风险（失败开放/前导缓冲）见 vendor/multimodal-state-manager。
     asr_lip_gate: str = field(default_factory=lambda: os.environ.get(
         "ORCH_ASR_LIP_GATE", "off").strip().lower())
     #: 最后一次「在说话」观测之后保持开门的时长（跨词停顿不切碎）。

@@ -24,7 +24,11 @@ if [ ! -f "$REPO/vendor/interactioncore/interaction/runtime.py" ]; then
   echo "未初始化 InteractionCore：请先执行 git submodule update --init --recursive" >&2
   exit 1
 fi
-export PYTHONPATH="$REPO/vendor/interactioncore:$REPO${PYTHONPATH:+:$PYTHONPATH}"
+if [ ! -f "$REPO/vendor/multimodal-state-manager/multimodal_state_manager/manager.py" ]; then
+  echo "未初始化 multimodal-state-manager：请先执行 git submodule update --init --recursive" >&2
+  exit 1
+fi
+export PYTHONPATH="$REPO/vendor/interactioncore:$REPO/vendor/multimodal-state-manager:$REPO${PYTHONPATH:+:$PYTHONPATH}"
 # ⚠️ 环境里若装着旧的 editable `interaction`（老部署常见，指向共享树），
 #    它的 `__editable__` finder 位于 sys.meta_path，**优先于**上面的
 #    PYTHONPATH —— 不卸掉会静默跑成旧 IC。这里先拦下来。
@@ -38,6 +42,20 @@ case "$IC_ORIGIN" in
     exit 1
     ;;
 esac
+SM_ORIGIN="$("$PY" -c "import importlib.util as u; s=u.find_spec('multimodal_state_manager'); print(s.origin if s else '')" 2>/dev/null || true)"
+case "$SM_ORIGIN" in
+  "$REPO/vendor/multimodal-state-manager"/*|"") ;;
+  *)
+    echo "⚠️ 环境里有旧的 multimodal_state_manager 安装：$SM_ORIGIN" >&2
+    echo "   它会盖过 $REPO/vendor/multimodal-state-manager；请先执行：" >&2
+    echo "   $PY -m pip uninstall -y multimodal-state-manager" >&2
+    exit 1
+    ;;
+esac
+if ! "$PY" -c "import spkv" >/dev/null 2>&1; then
+  echo "缺少强制依赖 xmov-spkv：请先安装 $REPO/vendor/multimodal-state-manager/requirements.txt" >&2
+  exit 1
+fi
 PORT="${ORCH_PORT:-8106}"
 
 # AgentService/Interact 是唯一 Agent 通道；每路会话建立独立双向 RPC。
@@ -106,7 +124,7 @@ export ORCH_LIP_FACE_CLOSE_HOLD_MS="${ORCH_LIP_FACE_CLOSE_HOLD_MS:-160}"
 export ORCH_FACE_OVERLAP_CONFIRM_MS="${ORCH_FACE_OVERLAP_CONFIRM_MS:-160}"
 # 声纹换人边界候选出现后暂压 ASR 上行，等人脸确认换人再按声纹候选点切分
 export ORCH_VOICE_BOUNDARY_HOLD_MS="${ORCH_VOICE_BOUNDARY_HOLD_MS:-1600}"
-export ORCH_VOICE_BOUNDARY_LEAD_MS="${ORCH_VOICE_BOUNDARY_LEAD_MS:-250}"
+export ORCH_VOICE_BOUNDARY_LEAD_MS="${ORCH_VOICE_BOUNDARY_LEAD_MS:-400}"
 # 人脸先确认换人、声纹候选未到时的等待宽限（暂压音频等候选补到）
 export ORCH_VOICE_BOUNDARY_FACE_WAIT_MS="${ORCH_VOICE_BOUNDARY_FACE_WAIT_MS:-800}"
 export ORCH_LIP_CONFIRM="${ORCH_LIP_CONFIRM:-off}"

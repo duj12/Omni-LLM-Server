@@ -649,7 +649,7 @@ async def build_session(sid: str, cfg: Settings, send_to_client,
         try:
             from orchestrator.speaker import SpeakerTracker
             sess.speaker = SpeakerTracker(
-                cfg, session_id=sid, on_result=sess.on_speaker_result)
+                cfg, session_id=sid, on_result=lambda _r: None)
         except Exception as exc:  # noqa: BLE001
             logger.error("[%s] 声纹启用失败，已禁用: %s", sid, exc)
 

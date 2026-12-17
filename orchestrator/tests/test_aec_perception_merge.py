@@ -128,7 +128,7 @@ async def case_apply_override() -> None:
     # 先有 0.4s 静音把噪底压低，再 0.8s 语音（待查窗口全在语音里）
     feed_blocks(sess, 4, quiet_block())
     feed_blocks(sess, 8, loud_block())
-    sess._perc_cursor_ms = 400          # 窗口 [400,700) 全是语音
+    sess.state_mgr.aec.cursor_ms = 400          # 窗口 [400,700) 全是语音
     sess.aec.responses = [
         {"snr_db": 12.0, "noise": {"floor_dbfs": -20.0,
                                    "burst": {"detected": True,
@@ -157,7 +157,7 @@ async def case_silence_gate() -> None:
     feed_blocks(sess, 3, loud_block())
     feed_blocks(sess, 10, quiet_block())
     # 直接查一个**全静音**的窗口 [600, 900)
-    sess._perc_cursor_ms = 600
+    sess.state_mgr.aec.cursor_ms = 600
     sess.aec.responses = [
         {"snr_db": 2.0, "noise": {"burst": {"detected": True,
                                             "prob": 0.9, "type": "pop"}}},
@@ -208,7 +208,7 @@ async def case_failure_fallback() -> None:
     st = last_state(sess)
     check(st.get("snr_db") == 31.5, "没有可用窗口 → 保留 ASR 的值")
     # 模拟长时间失败：卡住超过 5s 后跳窗
-    sess._perc_stuck_since -= 6.0
+    sess.state_mgr.aec.stuck_since -= 6.0
     await sess._perc_step()
     check(sess._perc_cursor_ms == 300,
           f"卡住 5s 后跳过该窗（实际 {sess._perc_cursor_ms}）")

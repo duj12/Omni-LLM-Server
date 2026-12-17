@@ -1,3 +1,6 @@
 [submodule "vendor/interactioncore"]
 	path = vendor/interactioncore
 	url = git@git.xmov.ai:jinshihao/interactioncore.git
+[submodule "vendor/multimodal-state-manager"]
+	path = vendor/multimodal-state-manager
+	url = https://git.xmov.ai/dujing/multimodal-state-manager.git
