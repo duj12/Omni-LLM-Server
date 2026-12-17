@@ -18,6 +18,7 @@ AEC 只调一次，扇出在其后；**绝不两路各自调 AEC**（它是有�
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
@@ -295,6 +296,9 @@ class OrchestratorSession:
         self._face_box_obs: Dict[int, tuple] = {}
         #: `(arrive_monotonic, valid, box, src_w, src_h)`（B 近似兜底）
         self._latest_box_obs: Optional[tuple] = None
+        #: 最近一次 VLM 送帧等待人脸框的耗时（ms；画框关闭时恒 0）。
+        #: 供 state/omni 返回日志随行上报 —— 请求前捕获，与这组帧最接近。
+        self._last_box_wait_ms: float = 0.0
         self._vlm_box_tasks: set = set()
         #: 客户端在 session.start 显式带 vlm_debug=true 时才回传调试消息
         self._vlm_debug = False
@@ -302,6 +306,8 @@ class OrchestratorSession:
         self._vlm_frame_seq = 0
         #: 触发本轮描述时最后真正进 Omni KV 的帧 id（仅 vlm_debug；读走即清）
         self._desc_source_frame_id: Optional[int] = None
+        #: 本轮描述触发时最近一次送帧等框耗时（ms；随「描述完成」日志上报）
+        self._desc_box_wait_ms: float = 0.0
         from .omni.state_schema import parse_slots
         _slots_raw = str(config.get("omni_state_slots", "") or "")
         if self._desc_only and parse_slots(_slots_raw):
@@ -2076,6 +2082,7 @@ class OrchestratorSession:
             for i in range(rounds):
                 obs = self._face_box_obs.get(frame_t)
                 if obs is not None:
+                    self._last_box_wait_ms = (time.monotonic() - t0) * 1000
                     self._box_debug_log(
                         frame_t, "A精确命中", (time.monotonic() - t0) * 1000,
                         f"第{i + 1}/{rounds}轮 valid={obs[0]}")
@@ -2083,6 +2090,7 @@ class OrchestratorSession:
                 if per_round > 0:
                     await asyncio.sleep(per_round)
         waited_ms = (time.monotonic() - t0) * 1000
+        self._last_box_wait_ms = waited_ms
         latest = self._latest_box_obs
         if latest is None:
             self._box_debug_log(frame_t, "无任何观测→发原帧", waited_ms)
@@ -3340,8 +3348,17 @@ class OrchestratorSession:
             self.stats["omni_desc_total_ms"] = self.stats.get("omni_desc_total_ms", 0) + _ms
             self.stats["omni_desc_total_chars"] = \
                 self.stats.get("omni_desc_total_chars", 0) + _chars
-            logger.info("[%s] 描述完成 stage=%s 耗时 %dms、%d 字",
-                        self.session_id, stage, _ms, _chars)
+            if self._state_feed_debug:
+                logger.info("[%s] [描述全文] stage=%s %s",
+                            self.session_id, stage, text or "")
+            # 描述看的是整个 KV 上下文 ⇒ 帧数报 KV 累计；主流固定 1s 一帧
+            meta = (f" box_draw={int(self._vlm_box_draw)}"
+                    f" KV累计帧={self.stats.get('video_omni_frames', 0)}"
+                    f" fps=1")
+            if self._vlm_box_draw:
+                meta += f" 等框={self._desc_box_wait_ms:.0f}ms"
+            logger.info("[%s] 描述完成 stage=%s 耗时 %dms、%d 字%s",
+                        self.session_id, stage, _ms, _chars, meta)
         else:
             if self._vlm_debug:
                 # 对话回复轮：旧 tag 不能粘到下一轮描述
@@ -3478,6 +3495,7 @@ class OrchestratorSession:
         self._desc_inflight = True
         self._desc_inflight_at = time.monotonic()
         self._omni_stage = str(stage)
+        self._desc_box_wait_ms = self._last_box_wait_ms
         if self._vlm_debug:
             self._desc_source_frame_id = getattr(
                 self.omni, "_last_sent_frame_id", None)
@@ -3551,6 +3569,7 @@ class OrchestratorSession:
                     ids = []
             if len(ids) != len(frames):
                 ids = []
+        box_wait_ms = self._last_box_wait_ms  # 请求前捕获：await 期间新送帧会覆盖
         res = await client.post_state(
             frames, stage=stage, session_id=self.session_id,
             transcript=self._transcript_of_state(),
@@ -3559,6 +3578,11 @@ class OrchestratorSession:
             return
         self.stats["omni_state_ok"] = self.stats.get("omni_state_ok", 0) + 1
         self.stats["omni_state_last_ms"] = int(res.get("latency_ms") or 0)
+        if self._state_feed_debug:
+            logger.info("[%s] [state完整结果] %s", self.session_id,
+                        json.dumps({"state": res["state"],
+                                    "confidence": res.get("confidence") or {}},
+                                   ensure_ascii=False))
         self.post_downstream(OmniState(
             t=int(self.clock.seconds() * 1000),
             stage=stage,                      # type: ignore[arg-type]
@@ -3567,6 +3591,10 @@ class OrchestratorSession:
             latency_ms=int(res.get("latency_ms") or 0),
             model=str(res.get("model") or ""),
             source_frame_ids=ids,
+            box_draw=self._vlm_box_draw,
+            n_frames=min(len(frames), client.n_frames),
+            fps=float(client.fps),
+            box_wait_ms=(box_wait_ms if self._vlm_box_draw else None),
         ))
 
     def _transcript_of_state(self) -> str:

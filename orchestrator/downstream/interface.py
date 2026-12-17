@@ -188,6 +188,13 @@ class OmniState:
     latency_ms: int = 0
     model: str = ""
     source_frame_ids: List[int] = field(default_factory=list)
+    #: 送 VLM 的帧上是否叠画了人脸框（ORCH_VLM_BOX_DRAW）—— 仅日志随行用
+    box_draw: bool = False
+    #: 本轮实际发给 state head 的帧数 / 帧距（编排侧填，0 = 未上报）
+    n_frames: int = 0
+    fps: float = 0.0
+    #: 本轮送帧等待人脸框的耗时（ms；None = 未测 / 画框关闭）
+    box_wait_ms: Optional[float] = None
     kind: Literal["omni.state"] = "omni.state"
 
 
