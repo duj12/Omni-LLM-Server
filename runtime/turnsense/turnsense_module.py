@@ -1,5 +1,5 @@
 """
-TurnSense 模块 — 用于 Fun-ASR-deploy 集成
+TurnSense 模块 — 用于 LAM-ASR 集成
 
 功能: 封装 TurnSense 模型，判断用户语音是否表达完整
 三分类: complete / incomplete / invalid

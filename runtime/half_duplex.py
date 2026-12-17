@@ -14,9 +14,9 @@ detect barge-in: if the user speaks over the reply, it calls the backend's
 HTTP `/interrupt` route to cut generation and return to listening.
 
 The VAD / TurnSense / accumulation / watchdog logic is ported from
-Fun-ASR-deploy/funasr_wss_server.py (lines 190-300, 1164-1213) and reuses:
+LAM-ASR/funasr_wss_server.py (lines 190-300, 1164-1213) and reuses:
   - StreamingVAD            (MiniCPM-o-Demo/vad/vad.py)
-  - TurnSenseModule         (Fun-ASR-deploy/turnsense_module.py)
+  - TurnSenseModule         (LAM-ASR/turnsense_module.py)
 
 Audio is forwarded to the backend as base64 float32 PCM (16kHz mono) — the
 same wire format full_duplex already consumes.
@@ -262,7 +262,7 @@ def _default_turnsense_paths() -> Dict[str, str]:
           model_fp32.onnx / model_int8.onnx   （直接放根下）
           v1.0/model_fp32.onnx + v1.0/model_int8.onnx   ← 优先 v1.0
           v1.1/model_fp32.onnx + v1.1/model_int8.onnx
-    优先 8bit int8（体积小、适合实时），fallback 到 fp32。旧布局（Fun-ASR-deploy /
+    优先 8bit int8（体积小、适合实时），fallback 到 fp32。旧布局（LAM-ASR /
     FullDuplexDemo）保留作兼容。
     """
     root = root_for_deploy()
@@ -274,9 +274,9 @@ def _default_turnsense_paths() -> Dict[str, str]:
         os.path.join("/models", "TurnSense", "pretrained_models"),
         os.path.join("/turnsense", "pretrained_models"),
         # 兼容旧布局
-        os.path.join("Fun-ASR-deploy", "checkpoints", "TurnSense", "pretrained_models"),
+        os.path.join("LAM-ASR", "checkpoints", "TurnSense", "pretrained_models"),
         os.path.join("FullDuplexDemo", "TurnSense", "pretrained_models"),
-        os.path.join("..", "Fun-ASR-deploy", "checkpoints", "TurnSense", "pretrained_models"),
+        os.path.join("..", "LAM-ASR", "checkpoints", "TurnSense", "pretrained_models"),
         os.path.join("..", "FullDuplexDemo", "TurnSense", "pretrained_models"),
     ]
     for rel in rels:
@@ -327,7 +327,7 @@ class TurnSenseManager:
             logger.warning("TurnSense model not found (%s); VAD-only trigger", model_path)
             return False
         try:
-            # TurnSense 运行代码已 vendor 到项目内 runtime/turnsense/，不再依赖 Fun-ASR-deploy
+            # TurnSense 运行代码已 vendor 到项目内 runtime/turnsense/，不再依赖 LAM-ASR
             from runtime.turnsense.turnsense_module import TurnSenseModule  # noqa: E402
             from runtime.turnsense.turnsense_config import TurnSenseConfig  # noqa: E402
 

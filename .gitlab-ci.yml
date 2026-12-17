@@ -8,7 +8,7 @@
 #   - latest 分支（默认）：checkpoints/{qwen3omni-gguf,fsmn-vad-onnx,TurnSense}/
 #   - state head 的模型是同目录下的 onejev-1.6-0.8b/；缺失时 build-image.sh
 #     只告警，state-head 镜像照出不误（运行时可挂 /models）
-# 分支映射（同 Fun-ASR-deploy）：master/pre 各对应 SVN 子目录，其他分支用 latest。
+# 分支映射（同 LAM-ASR）：master/pre 各对应 SVN 子目录，其他分支用 latest。
 
 variables:
   # 保留模型缓存，配合 rsync 增量更新；其他未跟踪文件仍正常清理。

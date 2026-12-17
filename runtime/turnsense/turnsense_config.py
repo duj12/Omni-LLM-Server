@@ -1,5 +1,5 @@
 """
-TurnSense 配置模块 — 用于 Fun-ASR-deploy
+TurnSense 配置模块 — 用于 LAM-ASR
 """
 
 import os

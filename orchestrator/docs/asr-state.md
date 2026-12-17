@@ -2,7 +2,7 @@
 
 **2026-10 起，这五个量全部由 ASR 服务端计算**，放在每条消息的 `state` 里
 下发（取值规则的权威定义见 `asr-2pass/docs/websocket-api.md` §4 与
-`Fun-ASR-deploy/docs/websocket-api.md` §4）。编排层**不再自己归纳** ——
+`LAM-ASR/docs/websocket-api.md` §4）。编排层**不再自己归纳** ——
 `orchestrator/asr/client.py` 的 `AsrStateTracker` 现在只是：
 
 1. 把服务端的 `state` 原样缓存成 `AsrState`（档位归一成大写四值）；
@@ -108,7 +108,7 @@ True`，首帧连同 6 个逐项开关一起下发），所以线上 `state` 是
 **置信度字段形态不同**（`asr/client.py` 的 `parse_confidence` /
 `parse_online_confidence`）：
 
-- `Fun-ASR-deploy`（Python）：online **和** offline 都发 `confidence` 对象
+- `LAM-ASR`（Python）：online **和** offline 都发 `confidence` 对象
 - `asr-2pass`（C++）：只有 offline 发该对象；online 走标量 `online_confidence`
 
 **同一个 offline 帧里两个字段可以同时存在**，所以解析是「先标量、后对象」
