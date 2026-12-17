@@ -101,6 +101,9 @@ class LipAsrGate:
         #: 运行期「正在运动」旁路（AGV）：与 off 同义，全部音频放行。
         #: 由 ``Session.set_agv_motion`` 设置；默认关，其他部署无影响。
         self._motion = False
+        #: 多人重叠期间强制开门：不让门控把连续音频置零/扣住（ASR 要
+        #: 完整音频才能自然断句与做 overlap 检测）。
+        self._force_open = False
 
         # 统计（每场累计；周期日志与收尾日志用）
         self.stats = {
@@ -146,9 +149,13 @@ class LipAsrGate:
         """
         self._motion = bool(moving)
 
+    def set_force_open(self, active: bool) -> None:
+        """多人重叠（本段已确认）期间强制开门，保证音频连续进 ASR。"""
+        self._force_open = bool(active)
+
     def _is_open(self, now: float) -> bool:
-        if self._motion:
-            return True                       # 运动中不依赖人脸
+        if self._motion or self._force_open:
+            return True                       # 运动中/重叠段不依赖人脸
         if not self._seen_obs or self._last_obs_ts is None:
             return True                       # 一条观测都没有：放行
         if now - self._last_obs_ts > self._stale_s:
@@ -184,7 +191,9 @@ class LipAsrGate:
                 # 闭门期间压着真实音频、现在重新开口：先不 flush，进
                 # 判定窗口。上层用人脸/声纹判「换没换人」，再决定
                 # 先切后发（换人）还是直接发（同一人/超时）。
-                if self._decide_s > 0 and self._pending_n > 0:
+                # 重叠段强制开门时不要进窗口（整段不切分，音频直接放行）。
+                if (self._decide_s > 0 and self._pending_n > 0
+                        and not self._force_open):
                     self._decision_until = now + self._decide_s
                     self.stats["decisions"] += 1
                     logger.info(

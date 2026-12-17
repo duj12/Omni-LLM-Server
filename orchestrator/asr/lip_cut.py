@@ -71,10 +71,14 @@
 """
 from __future__ import annotations
 
+import logging
 import time
+from dataclasses import dataclass
 from typing import Optional
 
 SR = 16000
+
+logger = logging.getLogger(__name__)
 
 
 class LipCutGate:
@@ -277,6 +281,150 @@ class SpeakingFaceTracker:
 
     def reset(self) -> None:
         self.last = None
+
+
+@dataclass
+class FaceArbiterResult:
+    """``FaceSpeakerArbiter.update`` 的返回值。"""
+    #: 确认换人时的新说话人 track（同一帧最多一次）；否则 None。
+    switch: Optional[str] = None
+    #: 本段内第一次确认多人重叠（同一段只报一次）。
+    overlap_started: bool = False
+    #: 本段内是否出现过确认重叠（段内粘滞：直到 ``reset()``）。
+    overlap_seen: bool = False
+
+
+class FaceSpeakerArbiter:
+    """按**逐脸** speaking 判定换人 / 多人重叠（robot-multi-v2）。
+
+    与旧的 ``SpeakingFaceTracker`` / ``FaceSwitchVerdict`` 的区别：
+
+      · **不信 primary_track_id**：8775 在重叠时 primary 每 40~80ms 在
+        两张脸之间跳；只认 ``faces[].speaking`` 的每张脸状态。
+      · **换人必须是「A 闭嘴保持 → 另一张脸持续成为唯一说话者」**：
+        A 不在 speaking 集合里至少 ``close_hold_ms``；另一张脸 T 持续
+        单独说话 ``switch_confirm_ms`` 才报换人。同一个人停顿恢复、短于
+        overlap_confirm 的双 speaking 抖动都不切；持续双 speaking 走
+        overlap 分支。
+      · **两人同时 speaking → overlap**：持续 ``overlap_confirm_ms`` 判
+        多人重叠；一旦本段出现确认重叠，**本段不再给换人 verdict**
+        （整段交给 ASR 自然断句，编排层用 host overlap 覆盖状态）。
+      · ``valid=False``（画面里没人/结论无效）暂停推进，不当作闭嘴证据。
+
+    调用方只在多脸协议（``FaceObservation.faces is not None``）下使用；
+    8768/8773 单人脸旧协议仍走原逻辑。
+    """
+
+    def __init__(self, *, overlap_confirm_ms: int = 160,
+                 close_hold_ms: int = 160,
+                 switch_confirm_ms: int = 160,
+                 sr: int = SR) -> None:
+        self._overlap_confirm = max(0, int(overlap_confirm_ms)) * sr // 1000
+        self._close_hold = max(0, int(close_hold_ms)) * sr // 1000
+        self._switch_confirm = max(0, int(switch_confirm_ms)) * sr // 1000
+        self.current: Optional[str] = None
+        self.overlap_seen = False
+        #: 最近一帧是否处于已确认的多人重叠（供段边界判断重叠是否跨段延续）。
+        self.overlap_now = False
+        self._overlap_since: Optional[int] = None
+        #: current 最后一次出现在 speaking 集合之后的第一个「缺席」帧时刻。
+        self._current_false_since: Optional[int] = None
+        self._cand: Optional[str] = None
+        self._cand_since: Optional[int] = None
+
+    def reset(self) -> None:
+        """新 ASR 段开始：清空说话人/重叠/时间计数（保留配置）。"""
+        self.current = None
+        self.overlap_seen = False
+        self.overlap_now = False
+        self._overlap_since = None
+        self._current_false_since = None
+        self._cand = None
+        self._cand_since = None
+
+    def update(self, t: int, valid: bool, speaking_tracks,
+               primary=None) -> FaceArbiterResult:
+        t = int(t)
+        tracks = {str(x) for x in speaking_tracks if x not in (None, "")}
+        if not valid:
+            return FaceArbiterResult(overlap_seen=self.overlap_seen)
+
+        # ---- 多人同时说话 → overlap（确认前当抖动忽略）----
+        if len(tracks) >= 2:
+            if self._overlap_since is None:
+                self._overlap_since = t
+            confirmed = (self._overlap_confirm <= 0
+                         or t - self._overlap_since >= self._overlap_confirm)
+            if confirmed:
+                started = not self.overlap_seen
+                self.overlap_seen = True
+                self.overlap_now = True
+                if started:
+                    logger.info(
+                        "人脸仲裁：多人重叠（tracks=%s）—— 本段不切分，"
+                        "交给 ASR 自然断句", sorted(tracks))
+                self._cand = None
+                self._cand_since = None
+                return FaceArbiterResult(
+                    overlap_started=started, overlap_seen=True)
+            # 未确认的短暂双 speaking：不推进换人状态（不重置闭嘴计时 /
+            # 候选；下一帧单脸仍可继续累计）。
+            self.overlap_now = False
+            return FaceArbiterResult(overlap_seen=self.overlap_seen)
+        self._overlap_since = None
+        self.overlap_now = False
+
+        # 本段已经确认过重叠 ⇒ 直到段结束都不再切。
+        if self.overlap_seen:
+            if len(tracks) == 1:
+                self.current = next(iter(tracks))
+            return FaceArbiterResult(overlap_seen=True)
+
+        result = FaceArbiterResult(overlap_seen=False)
+        if not tracks:
+            if self.current is not None and self._current_false_since is None:
+                self._current_false_since = t
+            self._cand = None
+            self._cand_since = None
+            return result
+
+        # ---- 单张脸在说 ----
+        T = next(iter(tracks))
+        if self.current is None:
+            self.current = T
+            self._current_false_since = None
+            self._cand = None
+            self._cand_since = None
+        elif T == self.current:
+            # 同一个人继续/停顿后恢复：不切
+            self._current_false_since = None
+            self._cand = None
+            self._cand_since = None
+        else:
+            # current 不在这帧的 speaking 集合里：开始/继续闭嘴计时。
+            if self._current_false_since is None:
+                self._current_false_since = t
+            closed_held = (
+                self._close_hold <= 0
+                or t - self._current_false_since >= self._close_hold
+            )
+            if self._cand != T:
+                # 新的候选人（例如 8775 换人瞬间一帧双 speaking 后只剩
+                # 新脸）：立刻开始计时，不能因为闭嘴保持窗未满就把这次
+                # False→True 边沿吞掉。
+                self._cand = T
+                self._cand_since = t
+            cand_held = (
+                self._switch_confirm <= 0
+                or t - self._cand_since >= self._switch_confirm
+            )
+            if closed_held and cand_held:
+                result.switch = T
+                self.current = T
+                self._current_false_since = None
+                self._cand = None
+                self._cand_since = None
+        return result
 
 
 class FaceSwitchVerdict:

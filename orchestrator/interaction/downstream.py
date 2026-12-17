@@ -735,6 +735,9 @@ class InteractionDownstream:
                     st.get("turn_complete_confidence"))
                 # 只透传原始 VAD index；话轮身份由 IC 推导。
                 kwargs.update(_ic_asr_index_kwargs(self.ic, ev.asr_index))
+                # 感知字段（含编排层覆盖的多人 overlap）：与 final 同一次
+                # apply_asr 落地，避免只靠下一拍状态快照被覆盖/延迟。
+                kwargs.update(self._asr_perception_kwargs(st))
             else:
                 # 空文本 = 收尾帧：**整条都不写**，让 IC 保留上一次的结果。
                 # 连档位也不能写 —— 空帧的 asr_confidence 是 NONE，写进去会把

@@ -979,6 +979,12 @@ class RemoteFaceProvider:
                 pick = (speaking_faces or
                         [f for f in faces_out if f["track_id"]] or [None])[0]
                 primary_tid = pick["track_id"] if pick else None
+            _fsig = (primary_tid,
+                     tuple((f["track_id"], f["speaking"]) for f in faces_out))
+            if _fsig != getattr(self, "_last_faces_sig", None):
+                self._last_faces_sig = _fsig
+                logger.debug("人脸 v2 逐脸变化: t=%.2fs primary=%s faces=%s",
+                             t / 16000, primary_tid, faces_out)
 
         # ---- legacy state（8768 / 8773 / 本地 .so）----------------------
         # robot-multi-v2（8775）没有旧版 ``state`` 对象，但同样带

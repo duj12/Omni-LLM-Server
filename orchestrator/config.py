@@ -575,10 +575,23 @@ class Settings:
     #: ASR 多等最多这个时长；连续说话不受影响。
     lip_hold_decide_ms: int = field(default_factory=lambda: int(
         os.environ.get("ORCH_LIP_HOLD_DECIDE_MS", "0")))
-    #: 判定窗口内人脸投票的持续确认（毫秒）：8775 换人瞬间 primary 会
+    #: 判定窗口内人脸新说话人的持续确认（毫秒）：8775 换人瞬间 primary 会
     #: 每 40~80ms 在两张脸之间跳，必须持续这么久才认。
     lip_hold_face_confirm_ms: int = field(default_factory=lambda: int(
         os.environ.get("ORCH_LIP_HOLD_FACE_CONFIRM_MS", "160")))
+    #: 逐脸换人规则里「前一个人闭嘴后至少保持多久」才算稳定闭嘴（毫秒）。
+    lip_face_close_hold_ms: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_LIP_FACE_CLOSE_HOLD_MS", "160")))
+    #: 多脸同时 speaking 持续多久判为多人重叠（毫秒）：过滤 8775 换人瞬间
+    #: 40~80ms 的双 speaking 抖动。
+    face_overlap_confirm_ms: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_FACE_OVERLAP_CONFIRM_MS", "160")))
+    #: 声纹发现换人边界后暂压音频、等人脸确认换人的最长时间。
+    voice_boundary_hold_ms: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_VOICE_BOUNDARY_HOLD_MS", "1600")))
+    #: 声纹候选触发到真实换人边界的提前量（滑窗检测有固有滞后）。
+    voice_boundary_lead_ms: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_VOICE_BOUNDARY_LEAD_MS", "250")))
     #: **唇动门控**（ASR 上行）：主说话人没在说时，把送 ASR 的音频换成
     #: 静音。与 ``lip_cut`` 的区别：那个只是让 ASR 提前分段，背景人声
     #: 照样被识别；这个让背景人声**根本进不了** ASR。
