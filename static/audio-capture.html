@@ -654,6 +654,32 @@
     });
   }
 
+  async function previewRecording(name, btn) {
+    if (flowActive) return;
+    var oldText = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '加载录音…'; }
+    setMessage('正在加载录音：' + name + ' …', 'warn');
+    try {
+      var r = await fetch('/api/recordings/' + encodeURIComponent(name));
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      var ab = await r.arrayBuffer();
+      var buf = await decodeAudio(ab);
+      log('录音已加载：' + name + '（' + buf.numberOfChannels + ' 声道，'
+        + buf.duration.toFixed(2) + ' s）');
+      setMessage('正在试听录音：' + name);
+      await playBuffer(buf);
+      setMessage('录音试听结束：' + name, 'ok');
+      log('录音试听结束：' + name);
+    } catch (e) {
+      if (e.message !== '播放已停止') {
+        log('录音试听失败：' + e.message, 'e');
+        setMessage('录音试听失败：' + e.message + '（可先下载文件）', 'bad');
+      }
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = oldText || '试听录音'; }
+    }
+  }
+
   async function recordAndPlay() {
     if (flowActive) return;
     if (!selectedName) {
@@ -884,6 +910,11 @@
     if (res.upload_ok && res.name) {
       var dl = document.createElement('div');
       dl.style.marginTop = '8px';
+      dl.className = 'row';
+      var playBtn = document.createElement('button');
+      playBtn.textContent = '试听录音';
+      playBtn.onclick = function () { previewRecording(res.name, playBtn); };
+      dl.appendChild(playBtn);
       var a = document.createElement('a');
       a.href = '/api/recordings/' + encodeURIComponent(res.name);
       a.textContent = '下载 ' + res.name;
