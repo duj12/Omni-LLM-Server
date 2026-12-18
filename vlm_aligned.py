@@ -36,17 +36,20 @@ def build_frame_index(frame_log: List[FrameLogEntry]
     """
     frame_by_id: Dict[int, dict] = {}
     best_at: Dict[int, Tuple[str, Any]] = {}
+    kinds_at: Dict[int, set] = {}
     for fid, t_ms, kind, ref in frame_log:
         t = int(t_ms)
         if fid is not None:
             frame_by_id[int(fid)] = {"t_ms": t, "kind": kind, "ref": ref}
+        kinds_at.setdefault(t, set()).add(kind)
         prev = best_at.get(t)
         if prev is None or (kind == "state" and prev[0] != "state"):
             best_at[t] = (kind, ref)
     timeline: List[dict] = []
     for t in sorted(best_at):
         kind, ref = best_at[t]
-        timeline.append({"t_ms": t, "kind": kind, "ref": ref})
+        timeline.append({"t_ms": t, "kind": kind, "ref": ref,
+                         "kinds": sorted(kinds_at[t])})
     return frame_by_id, timeline
 
 
@@ -139,6 +142,7 @@ def build_aligned_timeline(timeline: List[dict], state_log: List[dict],
         rows.append({
             "t_ms": t,
             "kind": fr.get("kind"),
+            "kinds": fr.get("kinds"),
             "ref": fr.get("ref"),
             "state": _pick_event(ev_state, t),
             "desc": _pick_event(ev_desc, t),
@@ -236,6 +240,19 @@ def _decode_jpeg(jpeg: bytes):
         return None
 
 
+def frame_kind_label(row: dict) -> str:
+    """画面右上角的来源角标：state / omni / 共用（同刻两路都有）。"""
+    kinds = row.get("kinds")
+    if not kinds:
+        kind = row.get("kind")
+        kinds = [kind] if kind else []
+    if len(kinds) > 1:
+        return "frame: shared (state+omni)"
+    if kinds:
+        return f"frame: {kinds[0]}"
+    return ""
+
+
 class AlignedVlmRenderer:
     """会话结束后的对齐渲染器：按 vlm.frame 时间轴逐帧合成并写 mp4/出窗。"""
 
@@ -308,7 +325,8 @@ class AlignedVlmRenderer:
                         img, state_msg=row.get("state"),
                         desc_msg=row.get("desc"),
                         jev_empty="JEV: (尚无对应结果)",
-                        desc_empty="DESC: (尚无对应结果)")
+                        desc_empty="DESC: (尚无对应结果)",
+                        kind_label=frame_kind_label(row))
                 h, w = img.shape[:2]
                 if self.out_path and proc is None:
                     cmd = build_ffmpeg_cmd(
