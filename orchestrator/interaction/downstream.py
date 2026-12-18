@@ -135,9 +135,14 @@ def _asr_perception_kwargs(st: Dict[str, Any]) -> Dict[str, Any]:
     if isinstance(noise, dict):
         burst = noise.get("burst")
         if isinstance(burst, dict):
-            if burst.get("detected") is not None:
-                out["noise_burst_detected"] = bool(burst["detected"])
-            if burst.get("type"):
+            detected = burst.get("detected")
+            if detected is not None:
+                detected = bool(detected)
+                out["noise_burst_detected"] = detected
+                if not detected:
+                    # 显式清空类型，避免 IC 保留上一段的 burst type
+                    out["noise_burst_type"] = ""
+            if burst.get("type") and detected is not False:
                 out["noise_burst_type"] = str(burst["type"])
     overlap = st.get("overlap")
     if isinstance(overlap, dict):
