@@ -87,9 +87,10 @@ setsid -f bash orchestrator/run_orch_robot.sh </dev/null >/dev/null 2>&1
 `orch106-agv-8103.log` / `orch106-agv-8105.log`（`ORCH_LOG_FILE` 可覆盖）。
 机器人/大屏默认开启 Omni 视觉描述（`ORCH_OMNI_DESCRIBE=1`）。
 
-### state head（OneJev 带置信度的 E2 状态，默认关）
+### state head（OneJev 带置信度的 E2 状态；机器人脚本默认开）
 
-`ORCH_STATE_HEAD=1` 时，编排按独立定时器（默认 1s）请求旁挂的
+`run_orch_robot.sh` 默认启用（`ORCH_STATE_HEAD=1`），其它启动脚本仍默认关。
+开启后编排按独立定时器（默认 1s）请求旁挂的
 `omnillm-state-head:22520`（`POST /v1/state`）。模型为 **OneJev 1.6-0.8B**（Flide），
 用 typed-question 回答 13~14 个 closed-enum 问题，输出
 `Social_State_Schema_v2_1_Lite` 的 E2（`{label, confidence}`）。部署、接口与 GPU0
@@ -101,7 +102,7 @@ setsid -f bash orchestrator/run_orch_robot.sh </dev/null >/dev/null 2>&1
 
 | 配置 | 默认 | 说明 |
 |---|---|---|
-| `ORCH_STATE_HEAD` | `0` | 总开关；0 = 纯文本 E0 状态 |
+| `ORCH_STATE_HEAD` | `0`（机器人脚本 `1`） | 总开关；0 = 纯文本 E0 状态 |
 | `ORCH_STATE_URL` | `http://127.0.0.1:22520` | state head 地址 |
 | `ORCH_STATE_INTERVAL_S` | `1.0` | Jev 独立节拍；0 = 跟随文本触发 |
 | `ORCH_STATE_STAGE` | `full` | `full` 含 `env.scene`（14 问） |

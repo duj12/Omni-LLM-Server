@@ -188,11 +188,11 @@ export ORCH_VLM_BOX_DRAW="${ORCH_VLM_BOX_DRAW:-1}"
 # 两阶段描述：起点全量 + 后续断句触发 / 定时触发；经 AgentAction.vlm 发送。
 export ORCH_OMNI_DESCRIBE="${ORCH_OMNI_DESCRIBE:-1}"
 # state head（带置信度的 E2 状态）—— **旁挂容器** omnillm-state-head:22520。
-#   0（默认）= 完全不调，行为与今天逐字节一致（纯文本 E0）。
-#   1        = 调；schema §3 的枚举槽位全部由它答（独立 1s 节拍），
+#   0        = 完全不调，行为与今天逐字节一致（纯文本 E0）。
+#   1（机器人默认）= 调；schema §3 的枚举槽位全部由它答（独立 1s 节拍），
 #              文本只出两行描述。见下方 ORCH_TEXT_DESC_ONLY。
 # 打开前先确认那边确实活着：curl -s http://<host>:22520/health
-export ORCH_STATE_HEAD="${ORCH_STATE_HEAD:-0}"
+export ORCH_STATE_HEAD="${ORCH_STATE_HEAD:-1}"
 # desc-only 模式下文本只是"人 / 环境"两行，10s 心跳足够；没开
 # state head 时保持 1s（老行为：文本自己答全量 8 键）。
 if [ "$ORCH_STATE_HEAD" = "1" ]; then
