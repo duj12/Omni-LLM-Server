@@ -70,7 +70,7 @@ class Settings:
     #   vad_tail_sil      —— VAD 判「这段说完」所需的段尾静音；
     #   turnsense_wait_ms —— TurnSense 判 incomplete 后最多等多久把前段
     #                        合并进来（超时才把 pending 段按 complete 放出）。
-    # 默认沿用 600/1000；AGV 版在 run_orch_agv.sh 里收紧到 300/300。
+    # 默认沿用 600/1000；部署脚本（robot/agv/screen）均收紧到 300/400。
     asr_vad_tail_sil: int = field(default_factory=lambda: int(os.environ.get(
         "ORCH_ASR_VAD_TAIL_SIL", "600")))
     asr_turnsense_wait_ms: int = field(default_factory=lambda: int(os.environ.get(

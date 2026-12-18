@@ -64,8 +64,7 @@ python -m pip install -r orchestrator/requirements.txt
 |---|---|---|---|---|
 | `orchestrator/run_orch_robot.sh` | `8106` | 106 机器人编排（声纹默认开、唇动门控） | `106:8775` | `192.168.89.102:50051` |
 | `orchestrator/run_orch_screen.sh` | `8100` | 106 大屏编排（`ORCH_PORT=8101` 为影子实例） | `106:8768` | `192.168.89.102:50051` |
-| `orchestrator/run_orch_agv.sh` | `8103` | AGV 编排 | `106:8773` | `192.168.89.103:50051` |
-| `orchestrator/run_orch_agv_gate.sh` | `8105` | AGV 唇动门控实验实例 | `106:8773` | `192.168.89.103:50051` |
+| `orchestrator/run_orch_agv.sh` | `8105` | AGV 编排（声纹默认开、唇动门控+切分、state head 默认开） | `106:8775` | `192.168.89.103:50052` |
 
 ```bash
 cd /data/megastore/Projects/DuJing/code/omni-llm-server
@@ -84,12 +83,12 @@ setsid -f bash orchestrator/run_orch_robot.sh </dev/null >/dev/null 2>&1
 ```
 
 默认日志在仓库根目录：`orch-robot-8106.log`、`orch106-8100.log`、
-`orch106-agv-8103.log` / `orch106-agv-8105.log`（`ORCH_LOG_FILE` 可覆盖）。
+`orch106-agv-8105.log`（`ORCH_LOG_FILE` 可覆盖）。
 机器人/大屏默认开启 Omni 视觉描述（`ORCH_OMNI_DESCRIBE=1`）。
 
-### state head（OneJev 带置信度的 E2 状态；机器人脚本默认开）
+### state head（OneJev 带置信度的 E2 状态；机器人/AGV 脚本默认开）
 
-`run_orch_robot.sh` 默认启用（`ORCH_STATE_HEAD=1`），其它启动脚本仍默认关。
+`run_orch_robot.sh` 与 `run_orch_agv.sh` 默认启用（`ORCH_STATE_HEAD=1`），其它启动脚本仍默认关。
 开启后编排按独立定时器（默认 1s）请求旁挂的
 `omnillm-state-head:22520`（`POST /v1/state`）。模型为 **OneJev 1.6-0.8B**（Flide），
 用 typed-question 回答 13~14 个 closed-enum 问题，输出

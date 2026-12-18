@@ -173,6 +173,12 @@ export ORCH_AEC_DEFAULT_DELAY_MS="${ORCH_AEC_DEFAULT_DELAY_MS:-250}"
 # ASR 新语音感知（语种/情绪/事件/噪声/交叠/SNR）总开关。
 # 0 = 服务端不跑感知推理，state 回到原来的 5 个基础字段（省算力）。
 export ORCH_ASR_PERCEPTION="${ORCH_ASR_PERCEPTION:-1}"
+# ASR 分句：VAD 段尾静音收到 300ms、TurnSense「没说完」等待收到 400ms
+# （代码默认 600/1000）。两者都是**每连接参数**，服务端按会话生效：
+#   vad_tail_sil=300      —— 更早判定一段结束（final 提前 ~300ms）；
+#   turnsense_wait=400    —— incomplete 的 pending 段等 400ms 就放出。
+export ORCH_ASR_VAD_TAIL_SIL="${ORCH_ASR_VAD_TAIL_SIL:-300}"
+export ORCH_ASR_TURNSENSE_WAIT_MS="${ORCH_ASR_TURNSENSE_WAIT_MS:-400}"
 # snr_db / 突发噪声改由 AEC 服务在原始近端上算（off / shadow / apply，
 # 见 config.aec_perception）。大屏链路同样受益，但保留 shadow 灰度。
 export ORCH_AEC_PERCEPTION="${ORCH_AEC_PERCEPTION:-apply}"
@@ -279,6 +285,7 @@ echo "  VLM 描述        = $ORCH_OMNI_DESCRIBE（0=关，omni 当对话方）" 
 echo "  描述阶段        = 起点 full + 每轮 turn，AgentAction.vlm 单独传递" >&2
 if [ "$ORCH_OMNI_DELTA_ALWAYS" = "0" ]; then _ALWAYS_TXT="仅静默时"; else _ALWAYS_TXT="不看语音活动"; fi
 echo "  描述定时触发    = 每 ${ORCH_OMNI_DELTA_INTERVAL_S}s（${_ALWAYS_TXT}）+ 断句点各一次" >&2
+echo "  ASR 分句        = VAD 尾静音 ${ORCH_ASR_VAD_TAIL_SIL}ms / TurnSense 等待 ${ORCH_ASR_TURNSENSE_WAIT_MS}ms" >&2
 echo "  ASR 感知        = $ORCH_ASR_PERCEPTION（0=只出基础 5 键）" >&2
 echo "  AEC 感知        = $ORCH_AEC_PERCEPTION（snr/突发噪声：off/shadow/apply）" >&2
 if [ "$ORCH_STATE_HEAD" = "1" ]; then
