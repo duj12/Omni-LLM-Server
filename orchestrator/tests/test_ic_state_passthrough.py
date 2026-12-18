@@ -190,6 +190,20 @@ def test_asr_perception_none_skipped() -> None:
     check(not leaked, f"None 的感知键一个都不带（实际带了 {leaked}）")
 
 
+def test_asr_perception_clears_noise_burst_type_when_false() -> None:
+    from orchestrator.downstream.interface import AsrStateUpdate
+
+    d = _mk({"apply_asr": _ASR_P05})
+    st = dict(_ASR_STATE)
+    st["noise"] = {"burst": {"detected": False, "type": "burst"}}
+    d._feed(AsrStateUpdate(t=1, state=st))
+    kw = d.ic.last("apply_asr")
+    check(kw.get("noise_burst_detected") is False,
+          "noise_burst_detected=False 照传")
+    check(kw.get("noise_burst_type") == "",
+          f"detected=False 时显式清空 type（实际 {kw.get('noise_burst_type')!r}）")
+
+
 def test_asr_perception_skipped_on_old_ic() -> None:
     print("\n== 旧 IC：整组不发，基础三件套不受影响 ==")
     from orchestrator.downstream.interface import AsrStateUpdate

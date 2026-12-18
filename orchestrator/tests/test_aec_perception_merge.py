@@ -92,6 +92,14 @@ def make_session(mode: str):
     }
     sess.asr = FakeAsr(sess)
     sess.aec = FakeAec()
+    # Manager 的 AsrStateTracker 是当前权威状态源；把同一份 state 喂给它。
+    from multimodal_state_manager.types import AsrMessage
+    sess.state_mgr.feed(AsrMessage(raw={
+        "mode": "2pass-online",
+        "text": sess.asr_state["transcript"],
+        "index": 1,
+        "state": dict(sess.asr_state),
+    }))
     return sess
 
 
