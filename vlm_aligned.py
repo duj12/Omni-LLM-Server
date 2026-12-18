@@ -146,6 +146,38 @@ def build_aligned_timeline(timeline: List[dict], state_log: List[dict],
     return rows, unpaired
 
 
+def resample_to_grid(rows: List[dict], fps: float,
+                     total_s: Optional[float] = None) -> List[dict]:
+    """把按 ``t_ms`` 锚定的行铺到固定 fps 网格（t=0 起步，hold-forward）。
+
+    ``total_s`` 给出时铺满 ``[0, total_s)``（对齐原片音频/会话时长），帧超出
+    部分截断；缺省时以最后一帧后一拍收尾。首帧之前的网格点用首帧填充。
+    """
+    if not rows:
+        return []
+    fps = max(1.0, float(fps))
+    step_ms = 1000.0 / fps
+    first_t = int(rows[0]["t_ms"])
+    if total_s is not None and total_s > 0:
+        end_ms = float(total_s) * 1000.0
+    else:
+        end_ms = int(rows[-1]["t_ms"]) + step_ms
+    n = max(1, int(np.ceil(end_ms / step_ms - 1e-9)))
+    grid: List[dict] = []
+    i = 0
+    last = len(rows) - 1
+    for k in range(n):
+        gt = k * step_ms
+        if gt + 1e-6 < first_t:
+            grid.append(rows[0])
+            continue
+        while (i < last
+               and float(rows[i + 1]["t_ms"]) <= gt + 1e-6):
+            i += 1
+        grid.append(rows[i])
+    return grid
+
+
 def should_mux_audio(timeline_duration_s: float,
                      audio_duration_s: Optional[float],
                      tol_s: float = AUDIO_MUX_TOL_S) -> bool:
@@ -236,6 +268,10 @@ class AlignedVlmRenderer:
         if unpaired:
             print(f"  ⚠️ {len(unpaired)} 条 state/desc 未配对（缺 source_* 或"
                   "源帧 id 不在 vlm.frame 中），不参与叠加")
+        total_s = None
+        if self.audio_duration_s and self.audio_duration_s > 0:
+            total_s = float(self.audio_duration_s)
+        rows = resample_to_grid(rows, self.fps, total_s)
         duration_s = len(rows) / self.fps
         mux = bool(self.out_path and self.video_path
                    and should_mux_audio(duration_s, self.audio_duration_s,
