@@ -1,6 +1,6 @@
 # Agent wire contract
 
-Canonical source: openai-agent-demo/src/agent_protocol/agent.proto. This host copy
+Canonical source: openai-agent-demo-try/src/agent_protocol/agent.proto. This host copy
 must remain byte-identical to that source. InteractionCore contains no wire protocol.
 
 Regenerate from repository root with the pinned orchestrator dependencies:
@@ -10,6 +10,10 @@ python -m grpc_tools.protoc -I . --python_out=. --grpc_python_out=. agent_protoc
 ```
 
 INSERT and YIELD reuse the active ANSWER ci/epoch; each new ANSWER advances epoch.
+PAUSE and RESUME also reuse the active ANSWER ci/epoch: PAUSE stops accepting text
+(the Agent closes the turn like YIELD and reports IDLE), RESUME reopens acceptance
+(the Agent either replays the pending text or reruns the interrupted turn). Neither
+action survives END.
 END clears Agent context while the RPC stays open. Transport failure is terminal:
 the next new ANSWER may establish a fresh RPC/context in the host session.
 Never replay actions from the failed RPC.

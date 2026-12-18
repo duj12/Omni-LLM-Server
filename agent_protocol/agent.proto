@@ -17,11 +17,31 @@ message McpServers {
 }
 
 // 设备工具声明（feat_远端agent设备工具执行回传_v1）：E2E 下发给 Agent 注册 LLM 工具表，
-// 执行回传 E2E（AgentEvent.tool_call → AgentAction.tool_result），Agent 不连接 设备。
+// 执行回传 E2E（AgentEvent.tool_call → AgentAction.tool_result），Agent 不连接设备。
+message StringList {
+  repeated string values = 1;
+}
+
+// 多语种过渡语：{"zh": [...], "en": [...], "yue": [...]}。
+message LanguageTemplates {
+  map<string, StringList> languages = 1;
+}
+
+// 过渡语候选：单语种（list[str]）或多语种（{语种: [候选]}）。
+// 未携带 = 该工具无过渡语，客户端不发受理回执（2s 兜底仍保留）。
+message ToolTemplates {
+  oneof kind {
+    StringList list = 1;                // 单语种（中文）
+    LanguageTemplates by_language = 2;  // 多语种
+  }
+}
+
 message ToolSpec {
   string name = 1;
   string description = 2;
   string input_schema_json = 3;   // JSON Schema 字符串（parameters）
+  repeated string channels = 4;   // 工具执行期间占用的硬件通道（如 motion）
+  ToolTemplates templates = 5;    // 过渡语候选；未携带 = 无过渡语
 }
 
 message DeviceTools {
@@ -55,6 +75,22 @@ message Affect {
   double confidence = 2;
 }
 
+// FAQ 匹配配置（随 ANSWER 下发）：用户问题先与该 agent_brain_id 对应的
+// FAQ 库匹配，命中即直接播报答案并中止本轮 ReAct。
+message FaqConfig {
+  int64 agent_brain_id = 1;  // 智脑 ID（FAQ 库归属）
+  string url = 2;            // FAQ 服务完整请求地址（POST JSON）
+}
+
+// 暂停时的播放事实（M19/M20）：E2E 检测到暂停意图后随 PAUSE 下发。
+// 已播/未播文本由 E2E 按逗号、句号、分号、问号、感叹号等标点边界切分。
+message PauseContent {
+  string played_text = 1;   // 已播放文本（Agent 只记录，不重播）
+  string pending_text = 2;  // 未播放文本（RESUME 时由 Agent 续播；空 = 无未播内容）
+  bool is_whole = 3;        // 未播文本是否完整后续（E2E 判断）：false = 只是流式回复
+                            // 已收到未播出的片段；Agent 不接播，RESUME 改重跑指令
+}
+
 message AgentAction {
   enum Type {
     UNSPECIFIED = 0;
@@ -64,6 +100,9 @@ message AgentAction {
     END = 4;
     TOOL_RESULT = 5;   // 设备工具执行结果回灌（随轮 ci/epoch 关联，旧轮丢弃）
     DEVICE_TASK_PROGRESS = 6;  // 设备任务进度节点（working 节流上报，可选播报）
+    INTENT = 7;        // 本轮来访事由识别结果（AgentEvent.intent 异步单独下发）
+    PAUSE = 8;         // 用户暂停（M19/M20）：带已播/未播文本，Agent 按 YIELD 收口
+    RESUME = 9;        // 用户继续：有未播文本则续播，否则重跑暂停前的指令
   }
   Type act = 1;
   string session_id = 2;
@@ -85,19 +124,19 @@ message AgentAction {
   optional string persona = 18;        // 本轮人设（替代内置 _PERSONA；未携带 = 默认人设）
   optional int32 history_turns = 19;   // 记忆的历史轮数（每轮 user+assistant 2 条；未携带 = 会话默认）
   optional double temperature = 20;    // 本轮模型温度（未携带 = 平台默认）
-  // ASR 感知（P05）：噪声突发与信噪比。只在 IC 真正给出时才置位，
-  // 用 optional 保留"没测出来"与"值为 false / 0"的区别。
-  optional bool noise_burst_detected = 21;
-  optional string noise_burst_type = 22;
-  optional double snr_db = 23;
-  // ASR 感知（SOP15）：语音情绪标签，如 "neutral" / "happy"。
-  // ⚠️ 与上面的 `Affect` 是两个独立信号，不许互相覆盖 —— 那是策略侧的
-  //    多模态情绪，这只是纯音频模型给的。
-  optional string emotion = 24;
-  // 会话感知模式（IC AgentSink.perception_mode）：full / face_voice / voice_only。
-  // 未携带 = 编排侧未声明；纯语音场景不应从"视觉为空"反推。
-  // 新字段一律往**后**加号，不要回头插空或复用已被删掉的号。
+  // P0.5 语音环境字段（IC AgentSink 透传；随本轮 perception 渲染进提示词）。
+  optional bool noise_burst_detected = 21;  // 本轮是否检测到突发噪声（SOP15；IC 只透传）
+  optional string noise_burst_type = 22;    // 突发噪声类型（随 detected 携带）
+  optional double snr_db = 23;              // 语音信噪比 dB（未携带 = 未知）
+  optional string emotion = 24;             // 语音情绪标签（区别于 affect：affect 是融合结果）
+  // 会话感知模式（IC AgentSink）：full / face_voice / voice_only；未携带 = 未知。
   optional string perception_mode = 25;
+  // 当前数字人 TTS 支持的语种编码（如 zh / en / yue）：非空时提示词按它约束
+  // 回复语种（不支持的语种先致歉、改用兜底语种）；未携带 / 空 = 无 TTS 语种约束。
+  repeated string tts_languages = 26;
+  // FAQ 匹配配置：未携带 / url 为空 = 不启用 FAQ 并行匹配。
+  FaqConfig faq = 27;
+  PauseContent pause = 28;  // PAUSE 专用：暂停时的已播/未播文本
 }
 
 message AgentState {
@@ -108,9 +147,8 @@ message AgentState {
     PENDING_ANNOUNCE = 3;
   }
   optional Status status = 1;
-  // 2 曾用于 Agent 主动收工标记；结束已统一由外部请求发起，字段退休。
-  reserved 2;
-  reserved "session_end_pending";
+  // 已废弃：结束会话由 IC 识别并下发 END，agent 不再上报本字段（保留字段号避免破坏存量客户端）。
+  optional bool session_end_pending = 2;
 }
 
 message TextChunk {
@@ -130,10 +168,31 @@ message ActionAck {
   string reason = 2;
 }
 
-message TurnDone {}
+message TurnDone {
+  // 本轮回复是否来自 FAQ 匹配（默认 false）：命中时整轮答案取自 FAQ 库。
+  bool from_faq = 1;
+  // 本轮调用三方模型的 token 总数（所有 LLM 调用累计；未调用为 0）。
+  int64 input_tokens = 2;
+  int64 output_tokens = 3;
+  // 本轮调用 MCP server 工具的次（不含 vlm_acquire / end_session 等内置工具，
+  // 也不含设备端技能；高德地图等 MCP 工具计入）。
+  int32 mcp_tool_cnt = 4;
+  // 本轮调用三方模型的成本（元），按 agent_platform/cost.py 的单价估算。
+  double llm_cost = 5;
+}
 
 message AgentError {
   string message = 1;
+}
+
+// Agent → E2E：轮外主动播报请求（设备进度/终态话术）。
+// priority: normal = 让位（播放中排队或丢弃）；urgent = 抢占（受阻等安全事件）。
+// TODO(feat_device_task_progress v2): v1 话术由 Agent 侧固定模板产出（接口预留）；
+// 后续改为 LLM 生成——受阻/终态走模型，常规进度仍走模板控制成本。
+message AgentSpeak {
+  string text = 1;
+  string priority = 2;   // "normal" | "urgent"
+  string reason = 3;     // device_progress / device_terminal / ...
 }
 
 message AgentEvent {
@@ -147,5 +206,14 @@ message AgentEvent {
     TextChunk text = 12;
     TurnDone done = 13;
     AgentError error = 14;
+    ToolCall tool_call = 15;   // Agent → E2E：设备工具执行意图（E2E 经 dispatch 执行）
+    AgentSpeak speak = 16;     // Agent → E2E：轮外主动播报（设备进度/终态）
+    // 本轮来访事由（拜访接待/导览参观/咨询/导航带路/其他）：与回复并行识别，
+    // 识别完成后异步单独下发（可能晚于本轮 done），不随回复文本返回。
+    string intent = 18;
   }
+  // 播报内容的语种编码（zh / en / yue …）：由 Agent 按用户显式要求 > ASR
+  // language > 检测用户话 > 中文裁决，并按 tts_languages 兜底；未携带 = 未裁决
+  // （只出现在尚未处理 ANSWER 的轮外播报），供编排服务选 TTS 音色。
+  optional string tts_lang = 17;
 }

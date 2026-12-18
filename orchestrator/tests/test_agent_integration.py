@@ -66,6 +66,35 @@ def test_insert_uses_the_pending_epoch_after_a_newer_answer():
         client.close()
 
 
+def test_pause_and_resume_reuse_the_active_turn_and_gate_text():
+    """M19/M20：PAUSE/RESUME 不新开 epoch，PAUSE 停收正文、RESUME 重开。"""
+    client = AgentClient("127.0.0.1:1", session_id="room", on_event=lambda event: None)
+    try:
+        # 没有活轮时暂停/继续都发不出去
+        assert client.submit({"type": "pause", "pending_text": "后续"}) is False
+        assert client.submit({"type": "resume"}) is False
+        first = action(client, "answer", transcript="讲个故事")
+        pause = action(client, "pause", played_text="从前有座山",
+                       pending_text="山里有座庙", is_whole=True)
+        assert pause.act == pb.AgentAction.PAUSE and pause.HasField("pause")
+        assert (pause.ci, pause.epoch) == (first.ci, first.epoch)
+        assert pause.pause.played_text == "从前有座山"
+        assert pause.pause.pending_text == "山里有座庙" and pause.pause.is_whole is True
+        # 暂停按 YIELD 收口：同 ci/epoch，但正文不再接收
+        assert client.is_current({"ci": first.ci, "epoch": first.epoch})
+        assert not client.is_current({"ci": first.ci, "epoch": first.epoch}, text=True)
+        resume = action(client, "resume")
+        assert resume.act == pb.AgentAction.RESUME
+        assert (resume.ci, resume.epoch) == (first.ci, first.epoch)
+        assert client.is_current({"ci": first.ci, "epoch": first.epoch}, text=True)
+        # END 之后 Agent 上下文已清：暂停/继续一律拒绝
+        action(client, "end")
+        assert client.submit({"type": "pause"}) is False
+        assert client.submit({"type": "resume"}) is False
+    finally:
+        client.close()
+
+
 def test_old_reply_plays_and_newer_speech_waits_until_it_finishes():
     value = host()
     try:
@@ -137,6 +166,55 @@ def test_yield_drops_speech_queued_behind_the_old_reply():
         value._drain_events()
         value.ic.apply("apply_playback_active", playback_active=False)
         assert [item for item in value._drain_events() if isinstance(item, Speak)] == []
+    finally:
+        value.ic.close()
+        value.agent.close()
+
+
+def test_pause_drops_queued_speech_and_resume_reopens_reception():
+    """暂停与 YIELD 一样作废旧正文的排队播报；继续后同轮重跑的正文重新接收。"""
+    value = host()
+    try:
+        first = action(value.agent, "answer", transcript="今天天气怎么样")
+        value._events.put(("agent", {
+            "type": "agent.state", "status": "PENDING_ANNOUNCE",
+            "ci": first.ci, "epoch": first.epoch,
+        }))
+        value._drain_events()
+        second = action(value.agent, "answer", transcript="帮我订个会议室")
+        value._events.put(("agent", {
+            "type": "agent.text", "kind": "answer",
+            "ci": first.ci, "epoch": first.epoch,
+            "stream_id": "old", "text": "魔珐科技是", "is_final": True,
+        }))
+        value._drain_events()
+        value.ic.apply("apply_playback_active", playback_active=True)
+        value._events.put(("agent", {
+            "type": "agent.text", "kind": "answer",
+            "ci": second.ci, "epoch": second.epoch,
+            "stream_id": "new", "text": "会议室订好了", "is_final": True,
+        }))
+        assert [item for item in value._drain_events() if isinstance(item, Speak)] == []
+        assert value.inject_pause(pending_text="会议室订好了", is_whole=False)
+        value._drain_events()
+        value.ic.apply("apply_playback_active", playback_active=False)
+        assert [item for item in value._drain_events() if isinstance(item, Speak)] == []
+        # 继续：老回复自己的 IDLE 到了才算放行；重跑正文按当前轮接收
+        assert value.inject_resume()
+        value._drain_events()
+        value._events.put(("agent", {
+            "type": "agent.state", "status": "IDLE",
+            "ci": first.ci, "epoch": first.epoch,
+        }))
+        value._drain_events()
+        value._events.put(("agent", {
+            "type": "agent.text", "kind": "answer",
+            "ci": second.ci, "epoch": second.epoch,
+            "stream_id": "rerun", "text": "好的，我们接着刚才的话题。会议室订好了",
+            "is_final": True,
+        }))
+        spoken = [item.text for item in value._drain_events() if isinstance(item, Speak)]
+        assert spoken == ["好的，我们接着刚才的话题。会议室订好了"]
     finally:
         value.ic.close()
         value.agent.close()
@@ -301,6 +379,38 @@ async def test_actual_agent_multi_session_insert_yield_end_and_stream_output():
             for item in (one, two):
                 await asyncio.to_thread(item.agent.close)
                 item.ic.close()
+
+
+@pytest.mark.asyncio
+async def test_actual_agent_pause_cancels_generation_and_resume_reruns_it():
+    """M19/M20 端到端：PAUSE 掐断在跑生成，RESUME 重跑暂停前的一轮并接收新正文。"""
+    async with real_service() as (target, stats):
+        value = host(target, "pause")
+        out = []
+        def pump():
+            out.extend(value._drain_events())
+            return True
+        def spoken():
+            pump()
+            return "".join(x.text for x in out if isinstance(x, Speak))
+        try:
+            value.agent.start()
+            value.ic.engine.agent_sink.on_answer(
+                identity_id=None, display_name=None, transcript="pause-once")
+            pump()
+            await wait_for(lambda: "正在处理" in spoken())
+            assert value.inject_pause(pending_text="未播后续", is_whole=False)
+            pump()
+            await asyncio.sleep(0.1)
+            assert (await stats())["cancelled"] >= 1
+            assert "正文:pause-once" not in spoken()
+            assert value.inject_resume()
+            pump()
+            await wait_for(lambda: "正文:pause-once" in spoken())
+            assert len((await stats())["calls"]) == 2  # 初次 + RESUME 重跑
+        finally:
+            await asyncio.to_thread(value.agent.close)
+            value.ic.close()
 
 
 @pytest.mark.asyncio

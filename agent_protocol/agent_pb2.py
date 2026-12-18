@@ -24,49 +24,65 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x1a\x61gent_protocol/agent.proto\x12\x05\x61gent\"9\n\tMcpServer\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x11\n\ttransport\x18\x02 \x01(\t\x12\x0b\n\x03url\x18\x03 \x01(\t\"/\n\nMcpServers\x12!\n\x07servers\x18\x01 \x03(\x0b\x32\x10.agent.McpServer\"H\n\x08ToolSpec\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x13\n\x0b\x64\x65scription\x18\x02 \x01(\t\x12\x19\n\x11input_schema_json\x18\x03 \x01(\t\">\n\x0b\x44\x65viceTools\x12\x0f\n\x07\x65nabled\x18\x01 \x01(\x08\x12\x1e\n\x05tools\x18\x02 \x03(\x0b\x32\x0f.agent.ToolSpec\"A\n\x08ToolCall\x12\x0f\n\x07\x63\x61ll_id\x18\x01 \x01(\t\x12\x0c\n\x04name\x18\x02 \x01(\t\x12\x16\n\x0e\x61rguments_json\x18\x03 \x01(\t\"B\n\nToolResult\x12\x0f\n\x07\x63\x61ll_id\x18\x01 \x01(\t\x12\x0e\n\x06status\x18\x02 \x01(\t\x12\x13\n\x0bresult_json\x18\x03 \x01(\t\"\x80\x01\n\x12\x44\x65viceTaskProgress\x12\x0f\n\x07task_id\x18\x01 \x01(\t\x12\x0c\n\x04name\x18\x02 \x01(\t\x12\x0e\n\x06status\x18\x03 \x01(\t\x12\x16\n\x0estatus_message\x18\x04 \x01(\t\x12\x13\n\x0bremaining_s\x18\x05 \x01(\x03\x12\x0e\n\x06\x61nswer\x18\x06 \x01(\t\"+\n\x06\x41\x66\x66\x65\x63t\x12\r\n\x05label\x18\x01 \x01(\t\x12\x12\n\nconfidence\x18\x02 \x01(\x01\"\xf7\x07\n\x0b\x41gentAction\x12$\n\x03\x61\x63t\x18\x01 \x01(\x0e\x32\x17.agent.AgentAction.Type\x12\x12\n\nsession_id\x18\x02 \x01(\t\x12\n\n\x02\x63i\x18\x03 \x01(\t\x12\r\n\x05\x65poch\x18\x04 \x01(\x03\x12\x12\n\ntranscript\x18\x05 \x01(\t\x12\x18\n\x0bidentity_id\x18\x06 \x01(\tH\x00\x88\x01\x01\x12\x19\n\x0c\x64isplay_name\x18\x07 \x01(\tH\x01\x88\x01\x01\x12\x0b\n\x03vlm\x18\x08 \x01(\t\x12&\n\x0bmcp_servers\x18\t \x01(\x0b\x32\x11.agent.McpServers\x12\x0e\n\x06\x61pp_id\x18\n \x01(\t\x12\x16\n\tai_intent\x18\x0b \x01(\tH\x02\x88\x01\x01\x12\x15\n\x08\x61i_style\x18\x0c \x01(\tH\x03\x88\x01\x01\x12\x1d\n\x06\x61\x66\x66\x65\x63t\x18\r \x01(\x0b\x32\r.agent.Affect\x12\x15\n\x08language\x18\x0e \x01(\tH\x04\x88\x01\x01\x12(\n\x0c\x64\x65vice_tools\x18\x0f \x01(\x0b\x32\x12.agent.DeviceTools\x12&\n\x0btool_result\x18\x10 \x01(\x0b\x32\x11.agent.ToolResult\x12\x37\n\x14\x64\x65vice_task_progress\x18\x11 \x01(\x0b\x32\x19.agent.DeviceTaskProgress\x12\x14\n\x07persona\x18\x12 \x01(\tH\x05\x88\x01\x01\x12\x1a\n\rhistory_turns\x18\x13 \x01(\x05H\x06\x88\x01\x01\x12\x18\n\x0btemperature\x18\x14 \x01(\x01H\x07\x88\x01\x01\x12!\n\x14noise_burst_detected\x18\x15 \x01(\x08H\x08\x88\x01\x01\x12\x1d\n\x10noise_burst_type\x18\x16 \x01(\tH\t\x88\x01\x01\x12\x13\n\x06snr_db\x18\x17 \x01(\x01H\n\x88\x01\x01\x12\x14\n\x07\x65motion\x18\x18 \x01(\tH\x0b\x88\x01\x01\x12\x1c\n\x0fperception_mode\x18\x19 \x01(\tH\x0c\x88\x01\x01\"n\n\x04Type\x12\x0f\n\x0bUNSPECIFIED\x10\x00\x12\n\n\x06\x41NSWER\x10\x01\x12\n\n\x06INSERT\x10\x02\x12\t\n\x05YIELD\x10\x03\x12\x07\n\x03\x45ND\x10\x04\x12\x0f\n\x0bTOOL_RESULT\x10\x05\x12\x18\n\x14\x44\x45VICE_TASK_PROGRESS\x10\x06\x42\x0e\n\x0c_identity_idB\x0f\n\r_display_nameB\x0c\n\n_ai_intentB\x0b\n\t_ai_styleB\x0b\n\t_languageB\n\n\x08_personaB\x10\n\x0e_history_turnsB\x0e\n\x0c_temperatureB\x17\n\x15_noise_burst_detectedB\x13\n\x11_noise_burst_typeB\t\n\x07_snr_dbB\n\n\x08_emotionB\x12\n\x10_perception_mode\"\xa0\x01\n\nAgentState\x12-\n\x06status\x18\x01 \x01(\x0e\x32\x18.agent.AgentState.StatusH\x00\x88\x01\x01\"=\n\x06Status\x12\t\n\x05UNSET\x10\x00\x12\x08\n\x04IDLE\x10\x01\x12\x08\n\x04\x42USY\x10\x02\x12\x14\n\x10PENDING_ANNOUNCE\x10\x03\x42\t\n\x07_statusJ\x04\x08\x02\x10\x03R\x13session_end_pending\"\x90\x01\n\tTextChunk\x12#\n\x04kind\x18\x01 \x01(\x0e\x32\x15.agent.TextChunk.Kind\x12\x11\n\tstream_id\x18\x02 \x01(\t\x12\x0c\n\x04text\x18\x03 \x01(\t\x12\x10\n\x08is_final\x18\x04 \x01(\x08\"+\n\x04Kind\x12\t\n\x05UNSET\x10\x00\x12\x0c\n\x08\x46\x45\x45\x44\x42\x41\x43K\x10\x01\x12\n\n\x06\x41NSWER\x10\x02\"-\n\tActionAck\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\x12\x0e\n\x06reason\x18\x02 \x01(\t\"\n\n\x08TurnDone\"\x1d\n\nAgentError\x12\x0f\n\x07message\x18\x01 \x01(\t\"\x98\x02\n\nAgentEvent\x12\x12\n\nsession_id\x18\x01 \x01(\t\x12\n\n\x02\x63i\x18\x02 \x01(\t\x12\r\n\x05\x65poch\x18\x03 \x01(\x03\x12$\n\x03\x61\x63t\x18\x04 \x01(\x0e\x32\x17.agent.AgentAction.Type\x12\x1f\n\x03\x61\x63k\x18\n \x01(\x0b\x32\x10.agent.ActionAckH\x00\x12\"\n\x05state\x18\x0b \x01(\x0b\x32\x11.agent.AgentStateH\x00\x12 \n\x04text\x18\x0c \x01(\x0b\x32\x10.agent.TextChunkH\x00\x12\x1f\n\x04\x64one\x18\r \x01(\x0b\x32\x0f.agent.TurnDoneH\x00\x12\"\n\x05\x65rror\x18\x0e \x01(\x0b\x32\x11.agent.AgentErrorH\x00\x42\t\n\x07payload2E\n\x0c\x41gentService\x12\x35\n\x08Interact\x12\x12.agent.AgentAction\x1a\x11.agent.AgentEvent(\x01\x30\x01\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x1a\x61gent_protocol/agent.proto\x12\x05\x61gent\"9\n\tMcpServer\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x11\n\ttransport\x18\x02 \x01(\t\x12\x0b\n\x03url\x18\x03 \x01(\t\"/\n\nMcpServers\x12!\n\x07servers\x18\x01 \x03(\x0b\x32\x10.agent.McpServer\"\x1c\n\nStringList\x12\x0e\n\x06values\x18\x01 \x03(\t\"\x94\x01\n\x11LanguageTemplates\x12:\n\tlanguages\x18\x01 \x03(\x0b\x32\'.agent.LanguageTemplates.LanguagesEntry\x1a\x43\n\x0eLanguagesEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12 \n\x05value\x18\x02 \x01(\x0b\x32\x11.agent.StringList:\x02\x38\x01\"k\n\rToolTemplates\x12!\n\x04list\x18\x01 \x01(\x0b\x32\x11.agent.StringListH\x00\x12/\n\x0b\x62y_language\x18\x02 \x01(\x0b\x32\x18.agent.LanguageTemplatesH\x00\x42\x06\n\x04kind\"\x83\x01\n\x08ToolSpec\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x13\n\x0b\x64\x65scription\x18\x02 \x01(\t\x12\x19\n\x11input_schema_json\x18\x03 \x01(\t\x12\x10\n\x08\x63hannels\x18\x04 \x03(\t\x12\'\n\ttemplates\x18\x05 \x01(\x0b\x32\x14.agent.ToolTemplates\">\n\x0b\x44\x65viceTools\x12\x0f\n\x07\x65nabled\x18\x01 \x01(\x08\x12\x1e\n\x05tools\x18\x02 \x03(\x0b\x32\x0f.agent.ToolSpec\"A\n\x08ToolCall\x12\x0f\n\x07\x63\x61ll_id\x18\x01 \x01(\t\x12\x0c\n\x04name\x18\x02 \x01(\t\x12\x16\n\x0e\x61rguments_json\x18\x03 \x01(\t\"B\n\nToolResult\x12\x0f\n\x07\x63\x61ll_id\x18\x01 \x01(\t\x12\x0e\n\x06status\x18\x02 \x01(\t\x12\x13\n\x0bresult_json\x18\x03 \x01(\t\"\x80\x01\n\x12\x44\x65viceTaskProgress\x12\x0f\n\x07task_id\x18\x01 \x01(\t\x12\x0c\n\x04name\x18\x02 \x01(\t\x12\x0e\n\x06status\x18\x03 \x01(\t\x12\x16\n\x0estatus_message\x18\x04 \x01(\t\x12\x13\n\x0bremaining_s\x18\x05 \x01(\x03\x12\x0e\n\x06\x61nswer\x18\x06 \x01(\t\"+\n\x06\x41\x66\x66\x65\x63t\x12\r\n\x05label\x18\x01 \x01(\t\x12\x12\n\nconfidence\x18\x02 \x01(\x01\"0\n\tFaqConfig\x12\x16\n\x0e\x61gent_brain_id\x18\x01 \x01(\x03\x12\x0b\n\x03url\x18\x02 \x01(\t\"K\n\x0cPauseContent\x12\x13\n\x0bplayed_text\x18\x01 \x01(\t\x12\x14\n\x0cpending_text\x18\x02 \x01(\t\x12\x10\n\x08is_whole\x18\x03 \x01(\x08\"\xf5\x08\n\x0b\x41gentAction\x12$\n\x03\x61\x63t\x18\x01 \x01(\x0e\x32\x17.agent.AgentAction.Type\x12\x12\n\nsession_id\x18\x02 \x01(\t\x12\n\n\x02\x63i\x18\x03 \x01(\t\x12\r\n\x05\x65poch\x18\x04 \x01(\x03\x12\x12\n\ntranscript\x18\x05 \x01(\t\x12\x18\n\x0bidentity_id\x18\x06 \x01(\tH\x00\x88\x01\x01\x12\x19\n\x0c\x64isplay_name\x18\x07 \x01(\tH\x01\x88\x01\x01\x12\x0b\n\x03vlm\x18\x08 \x01(\t\x12&\n\x0bmcp_servers\x18\t \x01(\x0b\x32\x11.agent.McpServers\x12\x0e\n\x06\x61pp_id\x18\n \x01(\t\x12\x16\n\tai_intent\x18\x0b \x01(\tH\x02\x88\x01\x01\x12\x15\n\x08\x61i_style\x18\x0c \x01(\tH\x03\x88\x01\x01\x12\x1d\n\x06\x61\x66\x66\x65\x63t\x18\r \x01(\x0b\x32\r.agent.Affect\x12\x15\n\x08language\x18\x0e \x01(\tH\x04\x88\x01\x01\x12(\n\x0c\x64\x65vice_tools\x18\x0f \x01(\x0b\x32\x12.agent.DeviceTools\x12&\n\x0btool_result\x18\x10 \x01(\x0b\x32\x11.agent.ToolResult\x12\x37\n\x14\x64\x65vice_task_progress\x18\x11 \x01(\x0b\x32\x19.agent.DeviceTaskProgress\x12\x14\n\x07persona\x18\x12 \x01(\tH\x05\x88\x01\x01\x12\x1a\n\rhistory_turns\x18\x13 \x01(\x05H\x06\x88\x01\x01\x12\x18\n\x0btemperature\x18\x14 \x01(\x01H\x07\x88\x01\x01\x12!\n\x14noise_burst_detected\x18\x15 \x01(\x08H\x08\x88\x01\x01\x12\x1d\n\x10noise_burst_type\x18\x16 \x01(\tH\t\x88\x01\x01\x12\x13\n\x06snr_db\x18\x17 \x01(\x01H\n\x88\x01\x01\x12\x14\n\x07\x65motion\x18\x18 \x01(\tH\x0b\x88\x01\x01\x12\x1c\n\x0fperception_mode\x18\x19 \x01(\tH\x0c\x88\x01\x01\x12\x15\n\rtts_languages\x18\x1a \x03(\t\x12\x1d\n\x03\x66\x61q\x18\x1b \x01(\x0b\x32\x10.agent.FaqConfig\x12\"\n\x05pause\x18\x1c \x01(\x0b\x32\x13.agent.PauseContent\"\x91\x01\n\x04Type\x12\x0f\n\x0bUNSPECIFIED\x10\x00\x12\n\n\x06\x41NSWER\x10\x01\x12\n\n\x06INSERT\x10\x02\x12\t\n\x05YIELD\x10\x03\x12\x07\n\x03\x45ND\x10\x04\x12\x0f\n\x0bTOOL_RESULT\x10\x05\x12\x18\n\x14\x44\x45VICE_TASK_PROGRESS\x10\x06\x12\n\n\x06INTENT\x10\x07\x12\t\n\x05PAUSE\x10\x08\x12\n\n\x06RESUME\x10\tB\x0e\n\x0c_identity_idB\x0f\n\r_display_nameB\x0c\n\n_ai_intentB\x0b\n\t_ai_styleB\x0b\n\t_languageB\n\n\x08_personaB\x10\n\x0e_history_turnsB\x0e\n\x0c_temperatureB\x17\n\x15_noise_burst_detectedB\x13\n\x11_noise_burst_typeB\t\n\x07_snr_dbB\n\n\x08_emotionB\x12\n\x10_perception_mode\"\xbf\x01\n\nAgentState\x12-\n\x06status\x18\x01 \x01(\x0e\x32\x18.agent.AgentState.StatusH\x00\x88\x01\x01\x12 \n\x13session_end_pending\x18\x02 \x01(\x08H\x01\x88\x01\x01\"=\n\x06Status\x12\t\n\x05UNSET\x10\x00\x12\x08\n\x04IDLE\x10\x01\x12\x08\n\x04\x42USY\x10\x02\x12\x14\n\x10PENDING_ANNOUNCE\x10\x03\x42\t\n\x07_statusB\x16\n\x14_session_end_pending\"\x90\x01\n\tTextChunk\x12#\n\x04kind\x18\x01 \x01(\x0e\x32\x15.agent.TextChunk.Kind\x12\x11\n\tstream_id\x18\x02 \x01(\t\x12\x0c\n\x04text\x18\x03 \x01(\t\x12\x10\n\x08is_final\x18\x04 \x01(\x08\"+\n\x04Kind\x12\t\n\x05UNSET\x10\x00\x12\x0c\n\x08\x46\x45\x45\x44\x42\x41\x43K\x10\x01\x12\n\n\x06\x41NSWER\x10\x02\"-\n\tActionAck\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\x12\x0e\n\x06reason\x18\x02 \x01(\t\"q\n\x08TurnDone\x12\x10\n\x08\x66rom_faq\x18\x01 \x01(\x08\x12\x14\n\x0cinput_tokens\x18\x02 \x01(\x03\x12\x15\n\routput_tokens\x18\x03 \x01(\x03\x12\x14\n\x0cmcp_tool_cnt\x18\x04 \x01(\x05\x12\x10\n\x08llm_cost\x18\x05 \x01(\x01\"\x1d\n\nAgentError\x12\x0f\n\x07message\x18\x01 \x01(\t\"<\n\nAgentSpeak\x12\x0c\n\x04text\x18\x01 \x01(\t\x12\x10\n\x08priority\x18\x02 \x01(\t\x12\x0e\n\x06reason\x18\x03 \x01(\t\"\x98\x03\n\nAgentEvent\x12\x12\n\nsession_id\x18\x01 \x01(\t\x12\n\n\x02\x63i\x18\x02 \x01(\t\x12\r\n\x05\x65poch\x18\x03 \x01(\x03\x12$\n\x03\x61\x63t\x18\x04 \x01(\x0e\x32\x17.agent.AgentAction.Type\x12\x1f\n\x03\x61\x63k\x18\n \x01(\x0b\x32\x10.agent.ActionAckH\x00\x12\"\n\x05state\x18\x0b \x01(\x0b\x32\x11.agent.AgentStateH\x00\x12 \n\x04text\x18\x0c \x01(\x0b\x32\x10.agent.TextChunkH\x00\x12\x1f\n\x04\x64one\x18\r \x01(\x0b\x32\x0f.agent.TurnDoneH\x00\x12\"\n\x05\x65rror\x18\x0e \x01(\x0b\x32\x11.agent.AgentErrorH\x00\x12$\n\ttool_call\x18\x0f \x01(\x0b\x32\x0f.agent.ToolCallH\x00\x12\"\n\x05speak\x18\x10 \x01(\x0b\x32\x11.agent.AgentSpeakH\x00\x12\x10\n\x06intent\x18\x12 \x01(\tH\x00\x12\x15\n\x08tts_lang\x18\x11 \x01(\tH\x01\x88\x01\x01\x42\t\n\x07payloadB\x0b\n\t_tts_lang2E\n\x0c\x41gentService\x12\x35\n\x08Interact\x12\x12.agent.AgentAction\x1a\x11.agent.AgentEvent(\x01\x30\x01\x62\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'agent_protocol.agent_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   DESCRIPTOR._loaded_options = None
+  _globals['_LANGUAGETEMPLATES_LANGUAGESENTRY']._loaded_options = None
+  _globals['_LANGUAGETEMPLATES_LANGUAGESENTRY']._serialized_options = b'8\001'
   _globals['_MCPSERVER']._serialized_start=37
   _globals['_MCPSERVER']._serialized_end=94
   _globals['_MCPSERVERS']._serialized_start=96
   _globals['_MCPSERVERS']._serialized_end=143
-  _globals['_TOOLSPEC']._serialized_start=145
-  _globals['_TOOLSPEC']._serialized_end=217
-  _globals['_DEVICETOOLS']._serialized_start=219
-  _globals['_DEVICETOOLS']._serialized_end=281
-  _globals['_TOOLCALL']._serialized_start=283
-  _globals['_TOOLCALL']._serialized_end=348
-  _globals['_TOOLRESULT']._serialized_start=350
-  _globals['_TOOLRESULT']._serialized_end=416
-  _globals['_DEVICETASKPROGRESS']._serialized_start=419
-  _globals['_DEVICETASKPROGRESS']._serialized_end=547
-  _globals['_AFFECT']._serialized_start=549
-  _globals['_AFFECT']._serialized_end=592
-  _globals['_AGENTACTION']._serialized_start=595
-  _globals['_AGENTACTION']._serialized_end=1610
-  _globals['_AGENTACTION_TYPE']._serialized_start=1292
-  _globals['_AGENTACTION_TYPE']._serialized_end=1402
-  _globals['_AGENTSTATE']._serialized_start=1613
-  _globals['_AGENTSTATE']._serialized_end=1773
-  _globals['_AGENTSTATE_STATUS']._serialized_start=1674
-  _globals['_AGENTSTATE_STATUS']._serialized_end=1735
-  _globals['_TEXTCHUNK']._serialized_start=1776
-  _globals['_TEXTCHUNK']._serialized_end=1920
-  _globals['_TEXTCHUNK_KIND']._serialized_start=1877
-  _globals['_TEXTCHUNK_KIND']._serialized_end=1920
-  _globals['_ACTIONACK']._serialized_start=1922
-  _globals['_ACTIONACK']._serialized_end=1967
-  _globals['_TURNDONE']._serialized_start=1969
-  _globals['_TURNDONE']._serialized_end=1979
-  _globals['_AGENTERROR']._serialized_start=1981
-  _globals['_AGENTERROR']._serialized_end=2010
-  _globals['_AGENTEVENT']._serialized_start=2013
-  _globals['_AGENTEVENT']._serialized_end=2293
-  _globals['_AGENTSERVICE']._serialized_start=2295
-  _globals['_AGENTSERVICE']._serialized_end=2364
+  _globals['_STRINGLIST']._serialized_start=145
+  _globals['_STRINGLIST']._serialized_end=173
+  _globals['_LANGUAGETEMPLATES']._serialized_start=176
+  _globals['_LANGUAGETEMPLATES']._serialized_end=324
+  _globals['_LANGUAGETEMPLATES_LANGUAGESENTRY']._serialized_start=257
+  _globals['_LANGUAGETEMPLATES_LANGUAGESENTRY']._serialized_end=324
+  _globals['_TOOLTEMPLATES']._serialized_start=326
+  _globals['_TOOLTEMPLATES']._serialized_end=433
+  _globals['_TOOLSPEC']._serialized_start=436
+  _globals['_TOOLSPEC']._serialized_end=567
+  _globals['_DEVICETOOLS']._serialized_start=569
+  _globals['_DEVICETOOLS']._serialized_end=631
+  _globals['_TOOLCALL']._serialized_start=633
+  _globals['_TOOLCALL']._serialized_end=698
+  _globals['_TOOLRESULT']._serialized_start=700
+  _globals['_TOOLRESULT']._serialized_end=766
+  _globals['_DEVICETASKPROGRESS']._serialized_start=769
+  _globals['_DEVICETASKPROGRESS']._serialized_end=897
+  _globals['_AFFECT']._serialized_start=899
+  _globals['_AFFECT']._serialized_end=942
+  _globals['_FAQCONFIG']._serialized_start=944
+  _globals['_FAQCONFIG']._serialized_end=992
+  _globals['_PAUSECONTENT']._serialized_start=994
+  _globals['_PAUSECONTENT']._serialized_end=1069
+  _globals['_AGENTACTION']._serialized_start=1072
+  _globals['_AGENTACTION']._serialized_end=2213
+  _globals['_AGENTACTION_TYPE']._serialized_start=1860
+  _globals['_AGENTACTION_TYPE']._serialized_end=2005
+  _globals['_AGENTSTATE']._serialized_start=2216
+  _globals['_AGENTSTATE']._serialized_end=2407
+  _globals['_AGENTSTATE_STATUS']._serialized_start=2311
+  _globals['_AGENTSTATE_STATUS']._serialized_end=2372
+  _globals['_TEXTCHUNK']._serialized_start=2410
+  _globals['_TEXTCHUNK']._serialized_end=2554
+  _globals['_TEXTCHUNK_KIND']._serialized_start=2511
+  _globals['_TEXTCHUNK_KIND']._serialized_end=2554
+  _globals['_ACTIONACK']._serialized_start=2556
+  _globals['_ACTIONACK']._serialized_end=2601
+  _globals['_TURNDONE']._serialized_start=2603
+  _globals['_TURNDONE']._serialized_end=2716
+  _globals['_AGENTERROR']._serialized_start=2718
+  _globals['_AGENTERROR']._serialized_end=2747
+  _globals['_AGENTSPEAK']._serialized_start=2749
+  _globals['_AGENTSPEAK']._serialized_end=2809
+  _globals['_AGENTEVENT']._serialized_start=2812
+  _globals['_AGENTEVENT']._serialized_end=3220
+  _globals['_AGENTSERVICE']._serialized_start=3222
+  _globals['_AGENTSERVICE']._serialized_end=3291
 # @@protoc_insertion_point(module_scope)

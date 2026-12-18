@@ -86,12 +86,17 @@ class AgentClient:
                     return False
             else:
                 acts = {"answer": pb.AgentAction.ANSWER, "insert": pb.AgentAction.INSERT,
-                        "yield": pb.AgentAction.YIELD, "end": pb.AgentAction.END}
+                        "yield": pb.AgentAction.YIELD, "end": pb.AgentAction.END,
+                        "pause": pb.AgentAction.PAUSE, "resume": pb.AgentAction.RESUME}
                 act = acts.get(kind)
                 if act is None:
                     return False
                 transcript = str(event.get("transcript") or "")
             if kind not in ("answer", "vision") and self._active is None:
+                return False
+            if kind in ("pause", "resume") and self._ended:
+                # END 已清 Agent 上下文：暂停/继续没有可作用的轮次
+                # （Agent 侧同样只接受当前轮的 PAUSE/RESUME，老轮会被拒）。
                 return False
             if kind == "answer" or self._active is None or (kind == "vision" and self._ended):
                 self._epoch += 1
@@ -101,11 +106,18 @@ class AgentClient:
             if kind == "answer":
                 self._accept_text = True
                 self._text_done = self._ended = False
-            elif kind in ("yield", "end"):
+            elif kind in ("yield", "end", "pause"):
+                # PAUSE 与 YIELD 同语义（Agent 侧 handle_pause 按 YIELD 收口）：
+                # 在跑生成的正文到此为止，RESUME 之前到达的 text 一律作废。
                 self._revision += 1
                 self._accept_text = False
                 self._text_done = True
                 self._ended = kind == "end"
+            elif kind == "resume":
+                # RESUME 重开接收：接播（轮外 speak）或同轮重跑，正文都走 text 通道。
+                self._revision += 1
+                self._accept_text = True
+                self._text_done = False
             elif kind == "vision":
                 self._ended = False
             if kind == "end":
@@ -138,6 +150,12 @@ class AgentClient:
                 # 会话级感知模式（IC AgentSink 新增）：full / face_voice / voice_only。
                 # 智脑不从「视觉为空」反推，只能由这里显式告知。
                 msg.perception_mode = str(event["perception_mode"])
+            if kind == "pause":
+                # 暂停上下文（M19/M20）：已播/未播文本由编排侧切好随 PAUSE 下发，
+                # Agent 不自己切。IC 落地 on_pause 前由自测接口手动给出。
+                msg.pause.played_text = str(event.get("played_text") or "")
+                msg.pause.pending_text = str(event.get("pending_text") or "")
+                msg.pause.is_whole = bool(event.get("is_whole", False))
             for server in self._mcp_servers:
                 msg.mcp_servers.servers.add(**server)
             try:

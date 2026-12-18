@@ -1644,6 +1644,80 @@ def create_app(cfg: Settings):
         return {"ok": status != "ignored", "status": status,
                 "session_id": sess.session_id}
 
+    @app.post("/v1/ic/pause")
+    async def ic_pause(request: Request):
+        """**自测注入：用户暂停**（Agent wire PAUSE，M19/M20）。
+
+        识别暂停、切分已播/未播文本本该是 IC 的事（AgentSink.on_pause），
+        但 IC 还没有这个口 —— 在它落地前用这个接口手动制造暂停：请求体
+        可带 ``played_text`` / ``pending_text`` / ``is_whole``（省略即
+        空 / False）。事件走 downstream 队列，与 IC 产出的事件同一条
+        清理+下发路径。
+
+        ⚠️ 与 ``/v1/tts/pause``（播报层软打断）不是一回事：这里发的是给
+        Agent 的协议 action，Agent 侧按 YIELD 收口本轮在跑的生成。
+        """
+        body = {}
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            pass
+        sess = _find_session(request)
+        if sess is None:
+            return JSONResponse(
+                status_code=404,
+                content={"ok": False, "status": "ignored",
+                         "error": "找不到活跃会话"
+                         "（请在 X-Session-Id 头或 ?session_id= 里指明）"})
+        interaction = getattr(sess, "interaction", None)
+        ok = bool(interaction is not None and interaction.inject_pause(
+            played_text=str(body.get("played_text") or ""),
+            pending_text=str(body.get("pending_text") or ""),
+            is_whole=bool(body.get("is_whole"))))
+        if not ok:
+            return JSONResponse(
+                status_code=409,
+                content={"ok": False, "status": "ignored",
+                         "reason": "no_active_turn",
+                         "error": "没有可暂停的 Agent 轮次"
+                         "（尚未回复、已 END 或无 IC 交互层）",
+                         "session_id": sess.session_id})
+        logger.info("[%s] 自测注入暂停：已播 %d 字、未播 %d 字（is_whole=%s）",
+                    sess.session_id, len(str(body.get("played_text") or "")),
+                    len(str(body.get("pending_text") or "")),
+                    bool(body.get("is_whole")))
+        return {"ok": True, "status": "queued",
+                "session_id": sess.session_id}
+
+    @app.post("/v1/ic/resume")
+    async def ic_resume(request: Request):
+        """**自测注入：用户继续**（Agent wire RESUME，M19/M20）。
+
+        Agent 侧：暂停未播文本完整（is_whole）则着过渡语接播，否则重跑
+        暂停前的指令。同 ``/v1/ic/pause``，IC 落地 on_resume 后保留作回放用。
+        """
+        sess = _find_session(request)
+        if sess is None:
+            return JSONResponse(
+                status_code=404,
+                content={"ok": False, "status": "ignored",
+                         "error": "找不到活跃会话"
+                         "（请在 X-Session-Id 头或 ?session_id= 里指明）"})
+        interaction = getattr(sess, "interaction", None)
+        ok = bool(interaction is not None and interaction.inject_resume())
+        if not ok:
+            return JSONResponse(
+                status_code=409,
+                content={"ok": False, "status": "ignored",
+                         "reason": "no_active_turn",
+                         "error": "没有可继续的 Agent 轮次"
+                         "（尚未回复、已 END 或无 IC 交互层）",
+                         "session_id": sess.session_id})
+        logger.info("[%s] 自测注入继续：Agent 按暂停上下文接播或重跑",
+                    sess.session_id)
+        return {"ok": True, "status": "queued",
+                "session_id": sess.session_id}
+
     # ---- 软打断：暂停 / 续播 ------------------------------------------- #
     #
     # 与 `/v1/stop` 的硬中断配对使用。IC 判「用户可能只是插了一嘴」时：
