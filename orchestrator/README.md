@@ -404,6 +404,34 @@ python -m orchestrator.tests.probe_tts
 
 更多量测记录与说明见 [`tests/README.md`](tests/README.md)。
 
+## 8 通道自播自录工具
+
+独立于编排会话的采集工具：服务器放待播音频和页面，设备本机只跑录音代理直连
+AlsaServer，录完把 8 通道 FLAC 传回服务器。
+
+1. 把待测音频文件放到服务器待播目录（默认 `/data/megastore/Projects/DuJing/code/capture/audio/`，
+   本地共享树对应 `d:\work\code\capture\audio\`）。
+2. 在服务器启动页面与音频库：
+
+   ```bash
+   bash orchestrator/run_capture_web.sh
+   ```
+
+3. 在 AlsaServer 所在设备启动录音代理：
+
+   ```bash
+   CAPTURE_SERVER_URL=http://192.168.89.106:8110 \
+     bash orchestrator/run_capture_agent.sh
+   ```
+
+4. 在**设备本机浏览器**打开脚本打印的 `http://<服务器>:8110/capture`，选择音频，
+   点「录制并播放」。页面本地地址默认 `ws://127.0.0.1:8112/ws`。
+
+产物在服务器 `capture/recordings/`：每次录音只有一个 `16k/s16le/8ch` 的 FLAC
+（ch2-5 为 mic、ch6-7 为回采）。录音代理直接收 AlsaServer 原始交错帧并按 seq
+检查连续性；有缺口的文件以 `.INVALID.flac` 命名，页面红色告警，不能当作有效
+AEC 数据。端口、目录、AlsaServer 地址都可用环境变量覆盖（见两个脚本顶部）。
+
 ## 目录
 
 ```
@@ -440,6 +468,9 @@ orchestrator/
   interaction/                 IC 进程内 Engine / Agent gRPC / 下游
   actions/executor.py          执行 action（TTS、播放、取消、暂停/续播）
   raw_dump.py                  音视频转储
+  capture_web.py               8 通道采集页 + 音频库 + 录制接收（服务器）
+  capture_agent.py             设备本机录音代理（直连 AlsaServer）
+  run_capture_web.sh / run_capture_agent.sh  采集工具启动脚本
   tools/                       deploy_g1.sh、bench_compare、delay_estimate 等
   tests/                       单测、回放与探针脚本
 ```

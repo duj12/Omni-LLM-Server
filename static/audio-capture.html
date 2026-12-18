@@ -1,0 +1,967 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>8 通道音频采集</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px; background: #111; color: #e6e6e6;
+    font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC",
+                 "Microsoft YaHei", sans-serif;
+    font-size: 14px;
+  }
+  h1 { font-size: 19px; margin: 0 0 12px; }
+  h2 { font-size: 14px; margin: 0 0 10px; color: #9ca3af; font-weight: 600; }
+  .card {
+    background: #171717; border: 1px solid #2b2b2b; border-radius: 10px;
+    padding: 14px; margin-bottom: 12px;
+  }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+  .cols { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(340px, 1.4fr);
+          gap: 12px; }
+  @media (max-width: 760px) { .cols { grid-template-columns: 1fr; } }
+  code, .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+                font-size: 12px; }
+  .path { color: #a3a3a3; word-break: break-all; }
+  button {
+    background: #262626; color: #e6e6e6; border: 1px solid #3a3a3a;
+    border-radius: 7px; padding: 7px 12px; font-size: 13px; cursor: pointer;
+  }
+  button:hover:not(:disabled) { background: #303030; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: #1d4ed8; border-color: #2563eb; }
+  button.primary:hover:not(:disabled) { background: #2563eb; }
+  button.danger { background: #7f1d1d; border-color: #991b1b; }
+  button.danger:hover:not(:disabled) { background: #991b1b; }
+  input[type=text], input[type=number] {
+    background: #0f0f0f; color: #e6e6e6; border: 1px solid #333;
+    border-radius: 6px; padding: 6px 8px; font-size: 13px;
+  }
+  input[type=number] { width: 88px; }
+  label.inline { display: inline-flex; align-items: center; gap: 6px; color: #bbb; }
+  .badge {
+    display: inline-block; padding: 3px 8px; border-radius: 999px;
+    font-size: 12px; border: 1px solid #333; color: #aaa;
+  }
+  .badge.ok { color: #86efac; border-color: #166534; background: #052e16; }
+  .badge.warn { color: #fbbf24; border-color: #78350f; background: #2a1a06; }
+  .badge.bad { color: #fca5a5; border-color: #7f1d1d; background: #2a0a0a; }
+  #fileList { list-style: none; padding: 0; margin: 8px 0 0; max-height: 300px;
+              overflow: auto; border: 1px solid #2b2b2b; border-radius: 8px; }
+  #fileList li { padding: 8px 10px; border-bottom: 1px solid #262626;
+                 cursor: pointer; display: flex; justify-content: space-between;
+                 gap: 10px; }
+  #fileList li:last-child { border-bottom: 0; }
+  #fileList li:hover { background: #202020; }
+  #fileList li.selected { background: #172554; }
+  #fileList li .size { color: #737373; font-size: 12px; flex: none; }
+  .status-grid { display: grid; grid-template-columns: 110px 1fr; gap: 6px 10px;
+                 margin-top: 12px; }
+  .status-grid .k { color: #9ca3af; }
+  .meters { margin-top: 12px; display: grid; gap: 8px; }
+  .meter-row { display: grid; grid-template-columns: 58px 1fr 84px;
+               gap: 8px; align-items: center; }
+  .meter { height: 8px; background: #262626; border-radius: 999px; overflow: hidden; }
+  .meter > i { display: block; height: 100%; width: 0%; background: #22c55e;
+               transition: width .12s linear; }
+  .meter > i.ref { background: #38bdf8; }
+  .msg { margin-top: 10px; white-space: pre-wrap; word-break: break-word; }
+  .msg.ok { color: #86efac; }
+  .msg.bad { color: #fca5a5; }
+  .msg.warn { color: #fbbf24; }
+  #result { margin-top: 12px; padding-top: 12px; border-top: 1px solid #2b2b2b; }
+  #result a { color: #93c5fd; }
+  #log { font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+         max-height: 180px; overflow: auto; white-space: pre-wrap; color: #bbb; }
+  .muted { color: #737373; }
+  .spacer { height: 8px; }
+</style>
+</head>
+<body>
+<h1>8 通道音频采集</h1>
+
+<div class="card">
+  <div class="row" style="justify-content:space-between">
+    <div>
+      <span class="badge" id="badgeAgent">录音代理：未连接</span>
+      <span class="badge" id="badgeState">状态：空闲</span>
+    </div>
+    <div class="row">
+      <label class="inline">录音代理地址
+        <input id="agentUrl" type="text" style="width:220px"
+               value="ws://127.0.0.1:8112/ws">
+      </label>
+      <button id="btnAgent">重连</button>
+    </div>
+  </div>
+  <div class="spacer"></div>
+  <div class="path">待播音频目录：<code id="audioDir">…</code></div>
+  <div class="path">录制输出目录：<code id="outDir">…</code></div>
+</div>
+
+<div class="cols">
+  <section class="card">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">待播音频（服务器目录）</h2>
+      <button id="btnRefresh">刷新</button>
+    </div>
+    <ul id="fileList"></ul>
+    <div id="fileInfo" class="msg muted">请选择一个音频文件。</div>
+  </section>
+
+  <section class="card">
+    <h2>录制与播放（设备本机）</h2>
+    <div class="row">
+      <button id="btnRecordPlay" class="primary">录制并播放</button>
+      <button id="btnPreview">试听播放</button>
+      <button id="btnStart">开始录制</button>
+      <button id="btnStop" class="danger">停止录制</button>
+      <button id="btnStopPlay">停止播放</button>
+    </div>
+    <div class="spacer"></div>
+    <div class="row">
+      <label class="inline">音量
+        <input id="volume" type="range" min="0" max="100" value="100"
+               style="width:130px">
+      </label>
+      <label class="inline">预录
+        <input id="preRoll" type="number" min="0" max="10000" step="50"> ms
+      </label>
+      <label class="inline">尾音
+        <input id="tail" type="number" min="0" max="10000" step="50"> ms
+      </label>
+    </div>
+
+    <div class="status-grid">
+      <div class="k">状态</div><div id="stState">—</div>
+      <div class="k">已录时长</div><div id="stDur">—</div>
+      <div class="k">采样数</div><div id="stSamples">—</div>
+      <div class="k">seq 缺口</div><div id="stGaps">—</div>
+      <div class="k">当前文件</div><div id="stFile" class="mono">—</div>
+    </div>
+
+    <div class="meters">
+      <div class="meter-row">
+        <span class="muted">mic ch2-5</span>
+        <div class="meter"><i id="meterMic"></i></div>
+        <span id="dbMic" class="mono">—</span>
+      </div>
+      <div class="meter-row">
+        <span class="muted">回采 ch6-7</span>
+        <div class="meter"><i id="meterRef" class="ref"></i></div>
+        <span id="dbRef" class="mono">—</span>
+      </div>
+    </div>
+
+    <div id="msg" class="msg"></div>
+    <div id="result"></div>
+  </section>
+</div>
+
+<div class="card">
+  <h2>日志</h2>
+  <div id="log"></div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var $ = function (id) { return document.getElementById(id); };
+  var SUPPORTED_DEFAULT = ['.wav', '.flac', '.mp3', '.m4a', '.aac', '.ogg', '.opus'];
+
+  var cfg = null;
+  var audioFiles = [];
+  var selectedName = null;
+  var selectedBuffer = null;
+  var bufferCache = {};
+  var loadSeq = 0;
+  var loadState = 'none'; // none | loading | ready | error
+  var loadError = '';
+
+  var audioCtx = null;
+  var gainNode = null;
+  var currentSource = null;
+  var currentPlayback = null;
+
+  var agentWs = null;
+  var agentConnected = false;
+  var agentStatus = null;
+  var agentReconnectTimer = null;
+  var agentWantConnect = true;
+  var waiters = [];
+
+  var flowActive = false;
+  var flowSid = null;
+  var flowCancelled = false;
+  var lastResultJson = '';
+  var lastAcceptedSid = null;
+  var startingCapture = false;
+
+  function log(msg, cls) {
+    var el = $('log');
+    var t = new Date().toLocaleTimeString();
+    var div = document.createElement('div');
+    div.textContent = '[' + t + '] ' + msg;
+    if (cls === 'e') div.style.color = '#fca5a5';
+    else if (cls === 'k') div.style.color = '#86efac';
+    el.appendChild(div);
+    el.scrollTop = el.scrollHeight;
+  }
+
+  function setMessage(text, cls) {
+    var el = $('msg');
+    el.textContent = text || '';
+    el.className = 'msg' + (cls ? ' ' + cls : '');
+  }
+
+  function sleep(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  function fmtSize(n) {
+    if (n == null) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1024 / 1024).toFixed(1) + ' MB';
+  }
+
+  // ---------------------------------------------------------------- 配置/文件
+
+  function loadConfig() {
+    return fetch('/api/config').then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function (c) {
+      cfg = c;
+      $('audioDir').textContent = c.audio_dir || '—';
+      $('outDir').textContent = c.out_dir || '—';
+    }).catch(function (e) {
+      $('audioDir').textContent = '读取失败：' + e.message;
+      $('outDir').textContent = '—';
+    });
+  }
+
+  function refreshAudioList() {
+    return fetch('/api/audio').then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function (data) {
+      audioFiles = data.files || [];
+      if (data.audio_dir) $('audioDir').textContent = data.audio_dir;
+      renderFileList();
+      if (selectedName && !audioFiles.some(function (f) { return f.name === selectedName; })) {
+        selectedName = null;
+        selectedBuffer = null;
+        loadState = 'none';
+        renderFileInfo();
+      }
+      refreshButtons();
+    }).catch(function (e) {
+      log('加载音频列表失败：' + e.message, 'e');
+      setMessage('加载音频列表失败：' + e.message, 'bad');
+    });
+  }
+
+  function renderFileList() {
+    var ul = $('fileList');
+    ul.innerHTML = '';
+    if (!audioFiles.length) {
+      var empty = document.createElement('li');
+      empty.className = 'muted';
+      empty.textContent = '目录里没有可播放的音频文件';
+      ul.appendChild(empty);
+      return;
+    }
+    audioFiles.forEach(function (f) {
+      var li = document.createElement('li');
+      if (f.name === selectedName) li.className = 'selected';
+      var nameEl = document.createElement('span');
+      nameEl.textContent = f.name;
+      var sizeEl = document.createElement('span');
+      sizeEl.className = 'size';
+      sizeEl.textContent = fmtSize(f.size);
+      li.appendChild(nameEl);
+      li.appendChild(sizeEl);
+      li.onclick = function () { selectFile(f.name); };
+      ul.appendChild(li);
+    });
+  }
+
+  function renderFileInfo() {
+    var el = $('fileInfo');
+    if (!selectedName) {
+      el.className = 'msg muted';
+      el.textContent = '请选择一个音频文件。';
+      return;
+    }
+    if (loadState === 'loading') {
+      el.className = 'msg warn';
+      el.textContent = '正在下载并解码：' + selectedName + ' …';
+    } else if (loadState === 'ready' && selectedBuffer) {
+      el.className = 'msg ok';
+      el.textContent = '已就绪：' + selectedName + '（'
+        + selectedBuffer.duration.toFixed(2) + ' s，已完整加载到设备）';
+    } else if (loadState === 'error') {
+      el.className = 'msg bad';
+      el.textContent = '加载失败：' + (loadError || '未知错误');
+    } else {
+      el.className = 'msg muted';
+      el.textContent = selectedName;
+    }
+  }
+
+  function selectFile(name) {
+    if (flowActive) return;
+    selectedName = name;
+    selectedBuffer = null;
+    loadError = '';
+    renderFileList();
+    if (bufferCache[name]) {
+      selectedBuffer = bufferCache[name];
+      loadState = 'ready';
+      renderFileInfo();
+      refreshButtons();
+      return;
+    }
+    var seq = ++loadSeq;
+    loadState = 'loading';
+    loadError = '';
+    renderFileInfo();
+    refreshButtons();
+    fetch('/api/audio/' + encodeURIComponent(name))
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.arrayBuffer();
+      })
+      .then(function (ab) { return decodeAudio(ab); })
+      .then(function (buf) {
+        if (seq !== loadSeq) return;
+        bufferCache[name] = buf;
+        selectedBuffer = buf;
+        loadState = 'ready';
+        renderFileInfo();
+        refreshButtons();
+      })
+      .catch(function (e) {
+        if (seq !== loadSeq) return;
+        selectedBuffer = null;
+        loadState = 'error';
+        loadError = e.message || String(e);
+        renderFileInfo();
+        refreshButtons();
+        log('加载音频失败：' + loadError, 'e');
+      });
+  }
+
+  // ---------------------------------------------------------------- 音频播放
+
+  function getAudioCtx() {
+    if (!audioCtx) {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) throw new Error('浏览器不支持 WebAudio');
+      audioCtx = new AC();
+      gainNode = audioCtx.createGain();
+      gainNode.gain.value = Number($('volume').value) / 100;
+      gainNode.connect(audioCtx.destination);
+    }
+    return audioCtx;
+  }
+
+  function decodeAudio(ab) {
+    return new Promise(function (resolve, reject) {
+      var ctx;
+      try { ctx = getAudioCtx(); } catch (e) { reject(e); return; }
+      var settled = false;
+      function ok(v) { if (!settled) { settled = true; resolve(v); } }
+      function bad(e) {
+        if (!settled) {
+          settled = true;
+          reject(e || new Error('音频解码失败'));
+        }
+      }
+      try {
+        var p = ctx.decodeAudioData(ab, ok, bad);
+        if (p && p.then) p.then(ok, bad);
+      } catch (e) { bad(e); }
+    });
+  }
+
+  function playBuffer(buf) {
+    return ensureAudioCtxRunning().then(function () {
+      return new Promise(function (resolve, reject) {
+        stopPlayback();
+        var src = audioCtx.createBufferSource();
+        src.buffer = buf;
+        src.connect(gainNode);
+        var natural = true;
+        var pb = {
+          stop: function () {
+            natural = false;
+            try { src.stop(); } catch (e) { /* ignore */ }
+          }
+        };
+        src.onended = function () {
+          if (currentSource === src) currentSource = null;
+          if (currentPlayback === pb) currentPlayback = null;
+          if (natural) resolve();
+          else reject(new Error('播放已停止'));
+        };
+        currentSource = src;
+        currentPlayback = pb;
+        try { src.start(0); } catch (e) {
+          currentSource = null;
+          currentPlayback = null;
+          reject(new Error('播放启动失败：' + e.message));
+        }
+      });
+    });
+  }
+
+  function stopPlayback() {
+    var pb = currentPlayback;
+    if (pb) pb.stop();
+  }
+
+  function ensureAudioCtxRunning() {
+    var ctx = getAudioCtx();
+    if (ctx.state === 'suspended') {
+      return ctx.resume().catch(function (e) {
+        throw new Error('AudioContext 无法启动：' + e.message);
+      });
+    }
+    return Promise.resolve();
+  }
+
+  // ---------------------------------------------------------------- 代理 WebSocket
+
+  function normalizeAgentUrl(v) {
+    v = (v || '').trim();
+    if (!v) return '';
+    if (/^\d+$/.test(v)) return 'ws://127.0.0.1:' + v + '/ws';
+    if (v.indexOf('ws://') !== 0 && v.indexOf('wss://') !== 0) {
+      if (v.indexOf('http://') === 0) v = 'ws://' + v.slice(7);
+      else if (v.indexOf('https://') === 0) v = 'wss://' + v.slice(8);
+      else v = 'ws://' + v;
+    }
+    try {
+      var u = new URL(v);
+      if (!u.pathname || u.pathname === '/') u.pathname = '/ws';
+      else if (u.pathname.length > 1) u.pathname = u.pathname.replace(/\/+$/, '');
+      return u.toString();
+    } catch (e) {
+      return v;
+    }
+  }
+
+  function connectAgent() {
+    agentWantConnect = true;
+    if (agentReconnectTimer) {
+      clearTimeout(agentReconnectTimer);
+      agentReconnectTimer = null;
+    }
+    var url = normalizeAgentUrl($('agentUrl').value);
+    $('agentUrl').value = url || $('agentUrl').value;
+    try { localStorage.setItem('capture_agent_url', url); } catch (e) { /* ignore */ }
+    if (!url) { setAgentConnected(false, '未填写地址'); return; }
+    if (agentWs) {
+      try { agentWs.onclose = null; agentWs.close(); } catch (e) { /* ignore */ }
+      agentWs = null;
+    }
+    setAgentConnected(false, '连接中…');
+    var ws;
+    try { ws = new WebSocket(url); } catch (e) {
+      setAgentConnected(false, '创建失败：' + e.message);
+      scheduleAgentReconnect();
+      return;
+    }
+    agentWs = ws;
+    ws.onopen = function () {
+      if (agentWs !== ws) return;
+      setAgentConnected(true, '已连接');
+      try { ws.send(JSON.stringify({ type: 'status' })); } catch (e) { /* ignore */ }
+    };
+    ws.onmessage = function (ev) {
+      var m;
+      try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (!m || typeof m !== 'object') return;
+      if (m.type === 'status') {
+        agentStatus = m;
+        renderStatus(m);
+      } else if (m.type === 'error') {
+        log('代理错误：' + (m.message || '未知错误'), 'e');
+      }
+      dispatch(m);
+    };
+    ws.onerror = function () {
+      if (agentWs !== ws) return;
+      setAgentConnected(false, '连接错误');
+    };
+    ws.onclose = function () {
+      if (agentWs !== ws) return;
+      agentWs = null;
+      setAgentConnected(false, '未连接');
+      scheduleAgentReconnect();
+      setTimeout(function () {
+        if (!agentConnected) {
+          rejectWaiters('录音代理连接断开');
+        }
+      }, 5000);
+    };
+  }
+
+  function scheduleAgentReconnect() {
+    if (!agentWantConnect) return;
+    if (agentReconnectTimer) clearTimeout(agentReconnectTimer);
+    agentReconnectTimer = setTimeout(function () {
+      agentReconnectTimer = null;
+      connectAgent();
+    }, 2000);
+  }
+
+  function setAgentConnected(ok, text) {
+    agentConnected = !!ok;
+    var b = $('badgeAgent');
+    b.textContent = '录音代理：' + (text || (ok ? '已连接' : '未连接'));
+    b.className = 'badge ' + (ok ? 'ok' : 'warn');
+    if (!ok) {
+      $('badgeState').textContent = '状态：未连接';
+      $('badgeState').className = 'badge warn';
+    }
+    refreshButtons();
+  }
+
+  function sendAgent(obj) {
+    if (!agentConnected || !agentWs || agentWs.readyState !== WebSocket.OPEN) {
+      throw new Error('录音代理未连接：请确认在设备本机打开本页并已启动 capture_agent');
+    }
+    agentWs.send(JSON.stringify(obj));
+  }
+
+  function waitFor(pred, timeoutMs, desc) {
+    if (agentStatus && pred(agentStatus)) {
+      return Promise.resolve(agentStatus);
+    }
+    return new Promise(function (resolve, reject) {
+      var w = {
+        pred: pred,
+        resolve: resolve,
+        reject: reject,
+        timer: null
+      };
+      w.timer = setTimeout(function () {
+        var i = waiters.indexOf(w);
+        if (i >= 0) waiters.splice(i, 1);
+        reject(new Error((desc || '等待代理响应') + '超时'));
+      }, timeoutMs);
+      waiters.push(w);
+    });
+  }
+
+  function rejectWaiters(message) {
+    var list = waiters.slice();
+    waiters.length = 0;
+    for (var i = 0; i < list.length; i++) {
+      clearTimeout(list[i].timer);
+      try { list[i].reject(new Error(message)); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function dispatch(msg) {
+    var list = waiters.slice();
+    for (var i = 0; i < list.length; i++) {
+      var w = list[i];
+      if (w.pred(msg)) {
+        clearTimeout(w.timer);
+        var j = waiters.indexOf(w);
+        if (j >= 0) waiters.splice(j, 1);
+        w.resolve(msg);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- 录音流程
+
+  function getNumber(id, def, min, max) {
+    var v = Number($(id).value);
+    if (!isFinite(v)) v = def;
+    if (v < min) v = min;
+    if (v > max) v = max;
+    return v;
+  }
+
+  function saveNumber(id) {
+    try { localStorage.setItem('capture_' + id, $(id).value); } catch (e) { }
+  }
+
+  async function startCapture(label) {
+    startingCapture = true;
+    clearResult();
+    sendAgent({ type: 'start', label: label || 'manual' });
+    var accepted;
+    try {
+      accepted = await waitFor(function (m) {
+        return m.type === 'accepted' || m.type === 'error';
+      }, 5000, '开始录音');
+    } finally {
+      startingCapture = false;
+    }
+    if (accepted.type === 'error') {
+      throw new Error(accepted.message || '开始录音失败');
+    }
+    var sid = accepted.session_id;
+    lastAcceptedSid = sid;
+    var st = await waitFor(function (m) {
+      return m.type === 'status' && m.session_id === sid
+        && (m.state === 'recording' || m.state === 'error' || m.state === 'done');
+    }, 15000, '等待录音代理开始写盘');
+    if (st.state !== 'recording') {
+      throw new Error(st.error || '录音启动失败');
+    }
+    return sid;
+  }
+
+  async function waitResult(sid, timeoutMs) {
+    var st = await waitFor(function (m) {
+      return m.type === 'status' && m.result
+        && m.result.session_id === sid
+        && (m.state === 'done' || m.state === 'error');
+    }, timeoutMs, '等待录音收尾');
+    return st.result;
+  }
+
+  function clearResult() {
+    $('result').innerHTML = '';
+    lastResultJson = '';
+  }
+
+  function previewPlay() {
+    if (!selectedBuffer) {
+      setMessage('请先选择并等待音频加载完成。', 'bad');
+      return;
+    }
+    setMessage('');
+    playBuffer(selectedBuffer).then(function () {
+      log('试听播放结束：' + selectedName);
+    }).catch(function (e) {
+      if (e.message !== '播放已停止') {
+        log('试听播放失败：' + e.message, 'e');
+        setMessage(e.message, 'bad');
+      }
+    });
+  }
+
+  async function recordAndPlay() {
+    if (flowActive) return;
+    if (!selectedName) {
+      setMessage('请先选择一个音频文件。', 'bad');
+      return;
+    }
+    if (loadState !== 'ready' || !selectedBuffer) {
+      setMessage('音频尚未加载完成或加载失败。', 'bad');
+      return;
+    }
+    if (!agentConnected) {
+      setMessage('录音代理未连接：请在设备本机打开本页并确认 capture_agent 已启动。', 'bad');
+      return;
+    }
+    flowActive = true;
+    flowCancelled = false;
+    flowSid = null;
+    setMessage('');
+    clearResult();
+    refreshButtons();
+    var buf = selectedBuffer;
+    var name = selectedName;
+    var sid = null;
+    try {
+      await ensureAudioCtxRunning();
+      sid = await startCapture(name);
+      flowSid = sid;
+      var pre = getNumber('preRoll', 500, 0, 10000);
+      var tail = getNumber('tail', 1000, 0, 10000);
+      log('已开始录盘，预录 ' + pre + ' ms 后播放：' + name, 'k');
+      await sleep(pre);
+      if (flowCancelled) throw new Error('已取消');
+      log('开始播放：' + name);
+      await playBuffer(buf);
+      log('播放结束，等待尾音 ' + tail + ' ms');
+      await sleep(tail);
+      if (flowCancelled) throw new Error('已取消');
+      sendAgent({ type: 'stop' });
+      log('已请求停止录音，等待转码上传…');
+      var res = await waitResult(sid, 300000);
+      renderResult(res);
+      if (res.valid && res.upload_ok) {
+        setMessage('有效录音已保存到服务器。', 'ok');
+      } else if (!res.valid) {
+        setMessage('录音标为无效（见下方原因），不能直接作为 AEC 数据。', 'bad');
+      } else if (!res.upload_ok) {
+        setMessage('录音已完成但上传失败，文件保留在设备本地。', 'warn');
+      } else {
+        setMessage('录音失败：' + (res.error || '未知错误'), 'bad');
+      }
+    } catch (e) {
+      log('录制并播放失败：' + e.message, 'e');
+      setMessage(e.message, 'bad');
+      stopPlayback();
+      if (agentConnected) {
+        try { sendAgent({ type: 'stop' }); } catch (e2) { /* ignore */ }
+      }
+      if (sid) {
+        try {
+          var res2 = await waitResult(sid, 120000);
+          renderResult(res2);
+        } catch (e3) { /* ignore */ }
+      }
+    } finally {
+      flowActive = false;
+      flowSid = null;
+      flowCancelled = false;
+      refreshButtons();
+    }
+  }
+
+  async function manualStart() {
+    if (flowActive) return;
+    if (!agentConnected) {
+      setMessage('录音代理未连接：请在设备本机打开本页并确认 capture_agent 已启动。', 'bad');
+      return;
+    }
+    setMessage('');
+    clearResult();
+    try {
+      await ensureAudioCtxRunning();
+      var label = selectedName || 'manual';
+      await startCapture(label);
+      log('手动录音已开始（' + label + '）', 'k');
+    } catch (e) {
+      log('开始录音失败：' + e.message, 'e');
+      setMessage(e.message, 'bad');
+    }
+    refreshButtons();
+  }
+
+  function requestStop() {
+    flowCancelled = true;
+    stopPlayback();
+    if (agentConnected) {
+      try { sendAgent({ type: 'stop' }); } catch (e) { log(e.message, 'e'); }
+    } else {
+      setMessage('录音代理未连接，无法发送停止指令。', 'bad');
+    }
+  }
+
+  function stopPlaybackOnly() {
+    stopPlayback();
+  }
+
+  function retryUpload() {
+    if (!agentConnected) return;
+    try {
+      sendAgent({ type: 'retry_upload' });
+      setMessage('已请求重试上传…', 'warn');
+      log('请求重试上传');
+    } catch (e) {
+      setMessage(e.message, 'bad');
+    }
+  }
+
+  // ---------------------------------------------------------------- 渲染
+
+  var STATE_TEXT = {
+    idle: '空闲',
+    connecting: '连接 AlsaServer…',
+    recording: '录盘中',
+    stopping: '正在停止…',
+    converting: '转换 FLAC…',
+    uploading: '上传服务器…',
+    done: '已完成',
+    error: '错误'
+  };
+
+  function isBusyState(s) {
+    return s === 'connecting' || s === 'recording' || s === 'stopping'
+      || s === 'converting' || s === 'uploading';
+  }
+
+  function dbToPercent(db) {
+    if (db == null || !isFinite(db)) return 0;
+    var p = (db + 80) / 80 * 100;
+    return Math.max(0, Math.min(100, p));
+  }
+
+  function renderStatus(st) {
+    var state = st.state || 'idle';
+    var sb = $('badgeState');
+    sb.textContent = '状态：' + (STATE_TEXT[state] || state);
+    sb.className = 'badge ' + (
+      state === 'recording' ? 'ok' :
+      state === 'error' ? 'bad' :
+      state === 'connecting' || state === 'stopping' ||
+      state === 'converting' || state === 'uploading' ? 'warn' : '');
+
+    $('stState').textContent = STATE_TEXT[state] || state;
+    $('stDur').textContent = (st.seconds != null ? Number(st.seconds).toFixed(2) + ' s' : '—');
+    $('stSamples').textContent = st.samples != null
+      ? Number(st.samples).toLocaleString() : '—';
+    var gapEl = $('stGaps');
+    gapEl.textContent = (st.gaps || 0) + (st.discontinuities
+      ? '（不连续 ' + st.discontinuities + ' 次）' : '');
+    gapEl.style.color = (st.gaps || st.discontinuities) ? '#fca5a5' : '#86efac';
+    $('stFile').textContent = st.label || '—';
+
+    $('meterMic').style.width = dbToPercent(st.mic_db) + '%';
+    $('meterRef').style.width = dbToPercent(st.ref_db) + '%';
+    $('dbMic').textContent = st.mic_db != null ? Number(st.mic_db).toFixed(1) + ' dBFS' : '—';
+    $('dbRef').textContent = st.ref_db != null ? Number(st.ref_db).toFixed(1) + ' dBFS' : '—';
+
+    if (st.error && state === 'error') {
+      setMessage('错误：' + st.error, 'bad');
+    }
+    if (st.result && !startingCapture
+        && (!lastAcceptedSid || st.result.session_id === lastAcceptedSid)) {
+      renderResult(st.result);
+    }
+    refreshButtons();
+  }
+
+  function renderResult(res) {
+    if (!res) return;
+    var sig = JSON.stringify(res);
+    if (sig === lastResultJson) return;
+    lastResultJson = sig;
+    var box = $('result');
+    box.innerHTML = '';
+    var title = document.createElement('div');
+    title.style.fontWeight = '600';
+    title.style.marginBottom = '6px';
+    title.textContent = res.ok
+      ? (res.valid ? '录音结果：有效' : '录音结果：无效')
+      : '录音结果：失败';
+    title.style.color = res.ok && res.valid ? '#86efac' : '#fca5a5';
+    box.appendChild(title);
+
+    function line(k, v, cls) {
+      var d = document.createElement('div');
+      d.className = 'row';
+      d.style.margin = '3px 0';
+      var ks = document.createElement('span');
+      ks.className = 'muted';
+      ks.style.minWidth = '76px';
+      ks.textContent = k;
+      var vs = document.createElement('span');
+      vs.className = 'mono' + (cls ? ' ' + cls : '');
+      vs.style.wordBreak = 'break-all';
+      vs.textContent = v;
+      d.appendChild(ks);
+      d.appendChild(vs);
+      box.appendChild(d);
+    }
+
+    if (res.seconds != null) {
+      line('时长/样本', Number(res.seconds).toFixed(2) + ' s / '
+        + Number(res.samples || 0).toLocaleString());
+    }
+    if (res.name) line('文件名', res.name);
+    if (res.server_path) line('服务器路径', res.server_path, 'msg ok');
+    if (res.local_path) line('本机保留', res.local_path, 'msg warn');
+    if (res.gaps || res.discontinuities) {
+      var where = (res.first_gap_seconds != null)
+        ? '（首次约 ' + Number(res.first_gap_seconds).toFixed(2) + ' s）' : '';
+      line('完整性', 'seq 缺口 ' + (res.gaps || 0) + ' 帧，不连续 '
+        + (res.discontinuities || 0) + ' 次' + where, 'msg bad');
+    }
+    if (res.invalid_reasons && res.invalid_reasons.length) {
+      line('无效原因', res.invalid_reasons.join('；'), 'msg bad');
+    }
+    if (res.error) line('错误', res.error, 'msg bad');
+    if (res.upload_error) line('上传错误', res.upload_error, 'msg bad');
+
+    if (res.upload_ok && res.name) {
+      var dl = document.createElement('div');
+      dl.style.marginTop = '8px';
+      var a = document.createElement('a');
+      a.href = '/api/recordings/' + encodeURIComponent(res.name);
+      a.textContent = '下载 ' + res.name;
+      dl.appendChild(a);
+      box.appendChild(dl);
+    }
+    if (res.upload_ok === false && res.local_path) {
+      var btn = document.createElement('button');
+      btn.textContent = '重试上传';
+      btn.style.marginTop = '8px';
+      btn.onclick = retryUpload;
+      box.appendChild(btn);
+    }
+  }
+
+  function refreshButtons() {
+    var st = agentStatus ? agentStatus.state : null;
+    var busy = isBusyState(st);
+    var anyFlow = flowActive;
+    $('btnRecordPlay').disabled = anyFlow || busy || !agentConnected
+      || !selectedName || loadState !== 'ready';
+    $('btnPreview').disabled = anyFlow || busy || !selectedName
+      || loadState !== 'ready';
+    $('btnStart').disabled = anyFlow || busy || !agentConnected;
+    $('btnStop').disabled = !agentConnected || (st !== 'connecting' && st !== 'recording');
+    $('btnStopPlay').disabled = !currentPlayback;
+    $('btnRefresh').disabled = anyFlow;
+  }
+
+  // ---------------------------------------------------------------- 初始化
+
+  var qAgent = null;
+  try { qAgent = new URLSearchParams(location.search).get('agent'); } catch (e) { }
+  if (qAgent) {
+    $('agentUrl').value = qAgent;
+  } else {
+    try {
+      var savedAgent = localStorage.getItem('capture_agent_url');
+      if (savedAgent) $('agentUrl').value = savedAgent;
+    } catch (e) { /* ignore */ }
+  }
+
+  try {
+    var v = localStorage.getItem('capture_volume');
+    if (v != null) $('volume').value = v;
+    var pr = localStorage.getItem('capture_preRoll');
+    if (pr != null) $('preRoll').value = pr; else $('preRoll').value = '500';
+    var tl = localStorage.getItem('capture_tail');
+    if (tl != null) $('tail').value = tl; else $('tail').value = '1000';
+  } catch (e) {
+    $('preRoll').value = $('preRoll').value || '500';
+    $('tail').value = $('tail').value || '1000';
+  }
+
+  $('volume').oninput = function () {
+    try { localStorage.setItem('capture_volume', $('volume').value); } catch (e) { }
+    if (gainNode) gainNode.gain.value = Number($('volume').value) / 100;
+  };
+  $('preRoll').onchange = function () { saveNumber('preRoll'); };
+  $('tail').onchange = function () { saveNumber('tail'); };
+  $('btnRefresh').onclick = refreshAudioList;
+  $('btnAgent').onclick = connectAgent;
+  $('agentUrl').onchange = connectAgent;
+  $('btnRecordPlay').onclick = recordAndPlay;
+  $('btnPreview').onclick = previewPlay;
+  $('btnStart').onclick = manualStart;
+  $('btnStop').onclick = requestStop;
+  $('btnStopPlay').onclick = stopPlaybackOnly;
+
+  loadConfig();
+  refreshAudioList();
+  connectAgent();
+
+  // 代理状态每 200ms 一推，播放/停止按钮要根据 currentPlayback 刷新。
+  setInterval(function () {
+    $('btnStopPlay').disabled = !currentPlayback;
+  }, 200);
+})();
+</script>
+</body>
+</html>
