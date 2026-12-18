@@ -211,7 +211,7 @@ export ORCH_OMNI_DELTA_INTERVAL_S="${ORCH_OMNI_DELTA_INTERVAL_S:-$_DEF_DELTA_INT
 # 定时触发是否**不看语音活动**（1=开）。
 export ORCH_OMNI_DELTA_ALWAYS="${ORCH_OMNI_DELTA_ALWAYS:-$_DEF_DELTA_ALWAYS}"
 
-export ORCH_STATE_URL="${ORCH_STATE_URL:-http://127.0.0.1:22520}"
+export ORCH_STATE_URL="${ORCH_STATE_URL:-http://192.168.89.104:22520}"
 # Jev 的**独立定时器**（秒；0 = 关，退回"跟随文本触发"的老行为）。
 export ORCH_STATE_INTERVAL_S="${ORCH_STATE_INTERVAL_S:-1}"
 # 每拍请求的 stage：full 才含 env.scene（schema §3 的 ENV.scene 唯一入口）。

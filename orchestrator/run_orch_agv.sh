@@ -230,7 +230,7 @@ export ORCH_OMNI_DELTA_INTERVAL_S="${ORCH_OMNI_DELTA_INTERVAL_S:-$_DEF_DELTA_INT
 # 默认（文本不再负责动作/姿态，说话期间不需要额外 decode）。
 export ORCH_OMNI_DELTA_ALWAYS="${ORCH_OMNI_DELTA_ALWAYS:-$_DEF_DELTA_ALWAYS}"
 
-export ORCH_STATE_URL="${ORCH_STATE_URL:-http://127.0.0.1:22520}"
+export ORCH_STATE_URL="${ORCH_STATE_URL:-http://192.168.89.104:22520}"
 # Jev 的**独立定时器**（秒；0 = 关，退回"跟随文本触发"的老行为）。
 # 帧历史本身就是 1Hz（帧跟着 1s 音频块发），1s 已是上限。
 export ORCH_STATE_INTERVAL_S="${ORCH_STATE_INTERVAL_S:-1}"
