@@ -16,6 +16,11 @@ bridge._SETTLE_MIN_SECONDS = 0
 
 
 class Runtime(fakes.FakeRuntime):
+    def __init__(self):
+        super().__init__()
+        self._seen: set[str] = set()
+        runtimes.append(self)
+
     async def process_message_stream(self, user_message, **kwargs):
         self.calls.append(user_message)
         self.session_ids.append(kwargs.get("session_id"))
@@ -24,6 +29,11 @@ class Runtime(fakes.FakeRuntime):
             if user_message.startswith("error"):
                 yield "text", "这个旧片段必须丢弃。"
                 raise RuntimeError("controlled model failure")
+            if user_message.startswith("pause-once") and user_message not in self._seen:
+                # 第一次卡住（造暂停时生成在跑），RESUME 重跑的第二遍正常出正文。
+                self._seen.add(user_message)
+                yield "tool_ack", {"name": "query", "text": "正在处理。"}
+                await asyncio.Event().wait()
             if user_message.startswith("slow"):
                 yield "tool_ack", {"name": "query", "text": "正在查询。"}
                 await asyncio.sleep(0.05)
@@ -38,9 +48,21 @@ class Runtime(fakes.FakeRuntime):
             raise
 
 
+#: 每个 RPC 一个 Runtime（make_server 的 runtime_factory 契约），stats 汇总所有实例。
+runtimes: list[Runtime] = []
+
+
+def merged_stats() -> dict:
+    return {"calls": [c for run in runtimes for c in run.calls],
+            "starts": [s for run in runtimes for s in run.start_calls],
+            "deleted": [d for run in runtimes for d in run.sessions.deleted],
+            "active": [a for run in runtimes for a in run.sessions.active],
+            "cancelled": sum(run.cancelled for run in runtimes),
+            "state_updates": [u for run in runtimes for u in run.state_updates]}
+
+
 async def main():
-    runtime = Runtime()
-    server, port = make_server(runtime, port=0, fallback_delay=0, ms_per_char=0)
+    server, port = make_server(Runtime, port=0, fallback_delay=0, ms_per_char=0)
     await server.start()
     print(json.dumps({"port": port}), flush=True)
     try:
@@ -49,11 +71,7 @@ async def main():
             if not command or command.strip() == "quit":
                 break
             if command.strip() == "stats":
-                print(json.dumps({"calls": runtime.calls, "starts": runtime.start_calls,
-                                  "deleted": runtime.sessions.deleted,
-                                  "active": list(runtime.sessions.active),
-                                  "cancelled": runtime.cancelled,
-                                  "state_updates": runtime.state_updates}), flush=True)
+                print(json.dumps(merged_stats()), flush=True)
     finally:
         await server.stop(0)
 

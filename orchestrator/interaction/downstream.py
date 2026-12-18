@@ -344,6 +344,30 @@ class InteractionDownstream:
             self._activity = value
         return value
 
+    def inject_pause(self, *, played_text: str = "", pending_text: str = "",
+                     is_whole: bool = False) -> bool:
+        """自测注入：向 Agent 下发 PAUSE（M19/M20，绕开 IC 的暂停识别）。
+
+        识别暂停、切分已播/未播文本本该是 IC 的事，但 IC 的 AgentSink 还
+        没有 on_pause —— 在它落地前靠这个接口手动制造暂停。事件走
+        `_events` 队列，和 IC 产出的事件一样经 feedback / held speech 清理
+        后再由 `submit` 统一分配 ci/epoch。
+        返回 False = 没有可暂停的活轮（尚未回复或已 END）。
+        """
+        if self.agent._active is None or self.agent._ended:
+            return False
+        self._events.put(("action", {"type": "pause", "played_text": played_text,
+                                     "pending_text": pending_text,
+                                     "is_whole": is_whole}))
+        return True
+
+    def inject_resume(self) -> bool:
+        """自测注入：向 Agent 下发 RESUME（同 `inject_pause`，IC 落地后退休）。"""
+        if self.agent._active is None or self.agent._ended:
+            return False
+        self._events.put(("action", {"type": "resume"}))
+        return True
+
     async def on_session_start(self, ctx) -> List[DownstreamAction]:
         """会话启动。
 
@@ -520,9 +544,9 @@ class InteractionDownstream:
             except queue.Empty:
                 break
             if source == "action":
-                if event.get("type") in ("answer", "yield", "end"):
+                if event.get("type") in ("answer", "yield", "end", "pause"):
                     self._feedback.clear()
-                if event.get("type") in ("yield", "end"):
+                if event.get("type") in ("yield", "end", "pause"):
                     self._drop_held_speech()
                 if self.agent._failed and event.get("type") == "answer":
                     # A new user turn explicitly establishes a fresh RPC/context.
