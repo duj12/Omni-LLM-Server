@@ -52,7 +52,7 @@ DEFAULT_HOST = rep.DEFAULT_HOST
 DEFAULT_VIDEO = rep.DEFAULT_VIDEO
 #: `--save-video` 的缺省输出（固定文件名，跑一次覆盖一次；要留哪一次的
 #: 结果就显式给路径）。传空串（``--save-video ""``）关闭录像。
-DEFAULT_SAVE_VIDEO = "vlm_out.mp4"
+DEFAULT_SAVE_VIDEO = "vlm_out_M29.mp4"
 #: 缺省播放模式：face = 按人脸服务 fps 播放原视频并叠框
 DEFAULT_MODE = "vlm"  # "face" or "vlm"
 #: `--mode vlm` 的播放/录像帧率（jev fps = 2）
@@ -261,7 +261,8 @@ class VlmInfoBar:
     def compose(self, frame: np.ndarray,
                 state_msg=_FROM_CLIENT, desc_msg=_FROM_CLIENT,
                 jev_empty: str = "JEV: (等待 vlm.state)",
-                desc_empty: str = "DESC: (等待 vlm.desc)") -> np.ndarray:
+                desc_empty: str = "DESC: (等待 vlm.desc)",
+                kind_label: str = "") -> np.ndarray:
         thr, w = frame.shape[:2]
         bar_h = self.bar_h
         out = np.zeros((thr + bar_h, w, 3), dtype=np.uint8)
@@ -297,6 +298,11 @@ class VlmInfoBar:
             x = max(pad, w - pad - self._line_w(safe))
             y = thr + pad + (i + 1) * lh - int(lh * 0.2)
             self.overlay._text(out, safe, (x, y),
+                               rep.FaceOverlay._BGR_TXT_WAKE)
+        if kind_label:
+            safe = self._safe(kind_label)
+            x = max(pad, w - pad - self._line_w(safe))
+            self.overlay._text(out, safe, (x, pad + lh),
                                rep.FaceOverlay._BGR_TXT_WAKE)
         return out
 
@@ -439,7 +445,7 @@ class VlmFrameWindow:
         if img is None:
             return
         if self.info_bar is not None:
-            img = self.info_bar.compose(img)
+            img = self.info_bar.compose(img, kind_label=f"frame: {self.kind}")
         h, w = img.shape[:2]
         self.size = (w, h)
         self._ensure_writer(w, h)
