@@ -117,7 +117,7 @@ export ORCH_SPEAKER_CUT_MIN_RMS_DBFS="${ORCH_SPEAKER_CUT_MIN_RMS_DBFS:--55}"
 # ---- 唇动门控 + 唇动切分（默认机制，沿用机器人参数）------------------
 # Lip-Gate：主说话人没在说时把送 ASR 的音频换成静音，背景人声进不了 ASR。
 export ORCH_ASR_LIP_GATE="${ORCH_ASR_LIP_GATE:-apply}"
-export ORCH_ASR_LIP_HOLD_MS="${ORCH_ASR_LIP_HOLD_MS:-0}"
+export ORCH_ASR_LIP_HOLD_MS="${ORCH_ASR_LIP_HOLD_MS:-500}"
 export ORCH_ASR_LIP_PREROLL_MS="${ORCH_ASR_LIP_PREROLL_MS:-1000}"
 export ORCH_ASR_LIP_STALE_MS="${ORCH_ASR_LIP_STALE_MS:-1500}"
 # 唇动切分（多脸/静音）：按逐脸 speaking 判换人，上一张脸停说、下一张脸接说

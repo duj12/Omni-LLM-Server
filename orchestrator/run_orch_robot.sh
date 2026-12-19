@@ -95,7 +95,7 @@ export G1_FACE_DEBUG="${G1_FACE_DEBUG:-0}"
 # 与 AGV 的 Lip-Gate 实验实例（8105）一致：只做音频门控，不做切分/事件确认。
 # 主说话人没在说 ⇒ 送 ASR 的音频换成静音，背景人声根本进不了 ASR。
 export ORCH_ASR_LIP_GATE="${ORCH_ASR_LIP_GATE:-apply}"
-export ORCH_ASR_LIP_HOLD_MS="${ORCH_ASR_LIP_HOLD_MS:-0}"
+export ORCH_ASR_LIP_HOLD_MS="${ORCH_ASR_LIP_HOLD_MS:-500}"
 export ORCH_ASR_LIP_PREROLL_MS="${ORCH_ASR_LIP_PREROLL_MS:-1000}"
 export ORCH_ASR_LIP_STALE_MS="${ORCH_ASR_LIP_STALE_MS:-1500}"
 # 切分（多脸/静音）与事件确认分开：这里用 apply。
