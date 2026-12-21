@@ -23,7 +23,7 @@ variables:
   # ⚠️ CD_CHART_REPOS 保持两项：外部 devops 仓里还没有 state-head 的 chart，
   #    加名字会让 deploy 阶段找不到 chart。等 chart 建好再补；在此之前目标机用
   #    `docker compose -f docker-compose.cpp.yml --profile state-head up -d` 起。
-  CD_CHART_REPOS: 'omnillm-cpp-backend omnillm-gateway'
+  CD_CHART_REPOS: 'omnillm-cpp-backend omnillm-gateway omnillm-state-head'
   IMAGE_NAMES: 'omnillm-cpp-backend omnillm-gateway omnillm-state-head'
 
 include:
