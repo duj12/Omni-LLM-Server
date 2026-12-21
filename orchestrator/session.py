@@ -533,8 +533,13 @@ class OrchestratorSession:
             "vlm_box_hold_ms": max(0, int(
                 400 if cfg.get("omni_vlm_box_hold_ms") is None
                 else cfg.get("omni_vlm_box_hold_ms"))),
+            "vlm_box_match_tol_ms": max(0, int(
+                cfg.get("omni_vlm_box_match_tol_ms") or 0)),
             "vlm_box_debug": bool(cfg.get("omni_state_feed_debug", False)),
             "vlm_omni_fps": float(cfg.get("omni_vlm_fps", 2.0) or 2.0),
+            "vlm_frame_gate": (
+                True if cfg.get("omni_vlm_frame_gate") is None
+                else bool(cfg.get("omni_vlm_frame_gate"))),
         })
         return cfg
 

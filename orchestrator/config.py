@@ -405,6 +405,15 @@ class Settings:
     #: 从 25fps 人脸流按会话采样时刻抽帧。
     omni_vlm_fps: float = field(default_factory=lambda: float(
         os.environ.get("ORCH_VLM_FPS", "2.0")))
+    #: 画框 A 策略的最近邻容差（毫秒）：端侧人脸状态与图片帧时间戳有
+    #: 小抖动时，±容差内的最近观测也算命中；0 = 只认精确 t。
+    omni_vlm_box_match_tol_ms: int = field(default_factory=lambda: int(
+        os.environ.get("ORCH_VLM_BOX_MATCH_TOL_MS", "0")))
+    #: 1 = 输入是连续原始帧，VlmRunner 按 vlm_state_fps / vlm_omni_fps 抽帧；
+    #: 0 = 端侧已按目标帧率预抽帧上传，Runner 不再做媒体时间二次门控。
+    omni_vlm_frame_gate: bool = field(default_factory=lambda: os.environ.get(
+        "ORCH_VLM_FRAME_GATE", "1").strip().lower() not in
+        ("0", "false", "off", "no", ""))
 
     # 人脸（阶段 4）—— 实现走 board-face-and-cloud-infer/G1 的官方 g1face 包
     #

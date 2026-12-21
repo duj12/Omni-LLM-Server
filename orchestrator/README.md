@@ -117,6 +117,8 @@ setsid -f bash orchestrator/run_orch_robot.sh </dev/null >/dev/null 2>&1
 | `ORCH_VLM_BOX_DRAW` | `0`（机器人/AGV 脚本 `1`） | 送 VLM 帧副本画红框 + 切 `*_BOX` 提示词/题面 |
 | `ORCH_VLM_BOX_WAIT` / `ORCH_VLM_BOX_TIMEOUT_MS` / `ORCH_VLM_BOX_POLL_ROUNDS` | `1` / `50` / `5` | A 策略：按帧 `t` 等精确人脸框；`WAIT=0` 直接走 B |
 | `ORCH_VLM_BOX_HOLD_MS` | `400` | B 策略：最新有效人脸观测保持窗口 |
+| `ORCH_VLM_BOX_MATCH_TOL_MS` | `0` | A 策略最近邻容差（毫秒）；端侧人脸状态/图片时间戳有小抖动时可设 40 |
+| `ORCH_VLM_FRAME_GATE` | `1` | `1` = 连续帧输入由 Runner 抽帧；`0` = 端侧已按 2fps 预抽帧上传，Runner 不再二次门控 |
 | `ORCH_STATE_FEED_DEBUG` | `0` | 打印 state 供帧/节拍与 `[VLM画框]` 对齐调试日志（传给 `vlm_box_debug`） |
 
 `ORCH_STATE_FEED_DEBUG=1` 用于排查供帧节拍。scheduled 请求连续失败 5 次后客户端熔断
