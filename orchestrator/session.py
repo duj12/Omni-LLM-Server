@@ -474,21 +474,124 @@ class OrchestratorSession:
 
         # ---- 独立感知状态机（vendor/multimodal-state-manager）----
         self.state_mgr = None
+        #: VLM（OneJev state head + Qwen3-Omni 描述）由子模块 VlmRunner 驱动：
+        #: 宿主只把视频帧 / post-AEC 音频 / 触发信号喂给它，结果经
+        #: ``MultiModalStateManager`` 产出 ``VlmStateUpdate /
+        #: VlmDescriptionUpdate / VlmVisionUpdate``。
+        self.vlm_runner = None
+        #: 描述人设（仅描述模式；runner 建连时使用）
+        self.vlm_system_prompt = ""
         self._asr_out_q = None
         self._asr_sender_task = None
         self._fanout_sample_pos = 0
         self._create_state_manager()
 
-    def _create_state_manager(self) -> None:
-        from multimodal_state_manager.manager import MultiModalStateManager
+    def _manager_host_config(self) -> Dict[str, Any]:
+        """把编排侧配置映射成 ManagerConfig 可识别的 VLM 字段。"""
+        from .omni.state_schema import parse_slots
         cfg = dict(self.config or {})
         cfg["perception_mode"] = self.perception_mode
+        state_on = bool(cfg.get("omni_state_head", False))
+        desc_on = bool(self._desc_enabled and cfg.get("omni_describe", False))
+        omni_on = bool(cfg.get("enable_omni", True))
+        slots_raw = str(cfg.get("omni_state_slots", "") or "")
+        desc_only = state_on and bool(cfg.get("omni_text_desc_only", True))
+        if desc_only and parse_slots(slots_raw):
+            slots_raw = ""
+        cfg.update({
+            "vlm_state_interval_s": float(
+                cfg.get("omni_state_interval_s", 1.0) or 0.0),
+            "vlm_state_fps": float(cfg.get("omni_state_fps", 2.0) or 2.0),
+            "vlm_state_n_frames": cfg.get("omni_state_n_frames"),
+            "vlm_state_max_px": int(cfg.get("omni_state_max_px", 640) or 0),
+            "vlm_state_slots": slots_raw,
+            "vlm_state_stage": str(
+                cfg.get("omni_state_stage", "full") or "full"),
+            "vlm_state_conf_in_text": bool(
+                cfg.get("omni_state_conf_in_text", True)),
+            "vlm_state_url": (str(cfg.get("omni_state_url", "")
+                                  or "http://127.0.0.1:22520")
+                              if (state_on and omni_on) else ""),
+            "vlm_state_timeout_s": float(
+                cfg.get("omni_state_timeout_s", 0.8) or 0.8),
+            "vlm_state_fail_threshold": int(
+                cfg.get("omni_state_fail_threshold", 5) or 5),
+            "vlm_state_cooldown_s": float(
+                cfg.get("omni_state_cooldown_s", 30.0) or 30.0),
+            "vlm_desc_enabled": bool(desc_on and omni_on),
+            "vlm_desc_url": (str(cfg.get("omni_url", "") or "")
+                             if (desc_on and omni_on) else ""),
+            "vlm_desc_interval_s": float(
+                cfg.get("omni_delta_interval_s", 1.0) or 1.0),
+            "vlm_desc_always": bool(cfg.get("omni_delta_always", True)),
+            "vlm_desc_stale_s": float(
+                cfg.get("omni_desc_stale_s", 5.0)
+                if cfg.get("omni_desc_stale_s") is not None else 5.0),
+            "vlm_desc_max_new_tokens": int(
+                cfg.get("omni_delta_max_new_tokens", 192) or 0),
+            "vlm_desc_only_max_new_tokens": int(
+                cfg.get("omni_desc_only_max_new_tokens", 32) or 0),
+            "vlm_desc_text_short": bool(
+                state_on and cfg.get("omni_text_short", True)),
+            "vlm_desc_only": bool(desc_only),
+            "vlm_desc_on_turn_boundary": bool(
+                cfg.get("omni_desc_on_turn_boundary", True)),
+            "vlm_box_draw": bool(cfg.get("omni_vlm_box_draw", False)),
+        })
+        return cfg
+
+    def _create_state_manager(self) -> None:
+        from multimodal_state_manager.manager import MultiModalStateManager
+        cfg = self._manager_host_config()
         self.state_mgr = MultiModalStateManager(
             cfg, session_id=self.session_id, clock=time.monotonic,
             auto_spkv=False)
         self._asr_out_q = asyncio.Queue()
         self._asr_sender_task = None
         self._fanout_sample_pos = 0
+
+    def setup_vlm_runner(self, *, system_prompt: str = "") -> bool:
+        """装配子模块 VlmRunner：宿主只喂音视频/触发，输出由管理器产出。"""
+        self.vlm_runner = None
+        self.vlm_system_prompt = str(system_prompt or "")
+        if self.perception_mode != "full":
+            return False
+        cfg = self._manager_host_config()
+        if not cfg.get("vlm_state_url") and not cfg.get("vlm_desc_enabled"):
+            return False
+        from multimodal_state_manager.vlm.runner import VlmRunner
+        # 子模块 Runner 接管 VLM 后，宿主不再自己持有 state head 客户端。
+        if self._state_client is not None:
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(self._state_client.aclose())
+            except RuntimeError:
+                pass
+            self._state_client = None
+        raw_cfg = dict(self.config or {})
+        self.vlm_runner = VlmRunner(
+            self.state_mgr, cfg,
+            session_id=self.session_id,
+            on_emission=self._execute_state_emission,
+            system_prompt=self.vlm_system_prompt or None,
+            full_instruction=str(
+                raw_cfg.get("omni_describe_full_instruction", "") or ""),
+            delta_instruction=str(
+                raw_cfg.get("omni_describe_delta_instruction", "") or ""),
+            turn_trigger=str(raw_cfg.get("omni_turn_trigger", "asr") or "asr"),
+            verify_ssl=bool(raw_cfg.get("verify_ssl", False)),
+            clock=time.monotonic,
+        )
+        logger.info(
+            "[%s] VLM 已切到子模块 VlmRunner：state=%s desc=%s "
+            "sys_prompt=%d字 full_ins=%d字 delta_ins=%d字",
+            self.session_id,
+            "on" if self.vlm_runner.state_client is not None else "off",
+            "on" if self.vlm_runner.omni is not None else "off",
+            len(self.vlm_system_prompt),
+            len(self.vlm_runner._full_instruction),
+            len(self.vlm_runner._delta_instruction))
+        return True
 
     # ------------------------------------------------------------------ #
     #  感知状态机接入：动作执行 / 事件分发
@@ -555,12 +658,15 @@ class OrchestratorSession:
         from multimodal_state_manager.types import (
             AsrFinal, AsrPartial, AsrSpeakerUpdate, AsrStateUpdate,
             AsrTurnSense, FaceIdentity, FaceLipState, FaceState, FaceWake,
+            VlmDescriptionUpdate, VlmStateUpdate, VlmVisionUpdate,
         )
         from .protocol import AsrDisplay
         now = time.monotonic()
         if isinstance(ev, AsrPartial):
             self._asr_online_text = ev.text
             self._last_speech_at = now
+            if self.vlm_runner is not None:
+                self.vlm_runner.note_speech()
             log_asr_event(
                 logger, session_id=self.session_id, phase="partial",
                 t_ms=int(self.clock.seconds() * 1000), text=ev.text,
@@ -572,6 +678,8 @@ class OrchestratorSession:
                 t_ms=int(self.clock.seconds() * 1000), state=ev.state))
         elif isinstance(ev, AsrFinal):
             self._last_speech_at = now
+            if self.vlm_runner is not None:
+                self.vlm_runner.note_speech()
             log_asr_event(
                 logger, session_id=self.session_id, phase="final",
                 t_ms=int(self.clock.seconds() * 1000), text=ev.text,
@@ -637,6 +745,17 @@ class OrchestratorSession:
                     face_uid=face.get("uid"),
                     face_track_id=face.get("track_id")))
         elif isinstance(ev, AsrTurnSense):
+            self.post_downstream(ev)
+        elif isinstance(ev, VlmStateUpdate):
+            self.stats["vlm_state_ok"] = self.stats.get("vlm_state_ok", 0) + 1
+            self.stats["omni_state_ok"] = self.stats.get("omni_state_ok", 0) + 1
+            self.stats["omni_state_last_ms"] = int(ev.latency_ms or 0)
+            self.post_downstream(ev)
+        elif isinstance(ev, VlmDescriptionUpdate):
+            self.stats["vlm_desc_ok"] = self.stats.get("vlm_desc_ok", 0) + 1
+            self.post_downstream(ev)
+        elif isinstance(ev, VlmVisionUpdate):
+            self.stats["vlm_vision_ok"] = self.stats.get("vlm_vision_ok", 0) + 1
             self.post_downstream(ev)
         elif isinstance(ev, (FaceState, FaceWake, FaceIdentity, FaceLipState)):
             self.post_downstream(ev)
@@ -922,6 +1041,13 @@ class OrchestratorSession:
                 samples=seg, sample_start=self._fanout_sample_pos))
             self._fanout_sample_pos += int(seg.size)
             self._execute_state_emission(em)
+        await self._offer_vlm_audio(seg)
+
+    async def _offer_vlm_audio(self, seg: np.ndarray) -> None:
+        """post-AEC 音频：描述模式交给 VlmRunner，否则走会话自带 Omni。"""
+        if (self.vlm_runner is not None
+                and self.vlm_runner.omni is not None):
+            self.vlm_runner.offer_audio(seg)
         if self.omni is not None:
             try:
                 await self.omni.push_audio(seg)
@@ -1499,6 +1625,10 @@ class OrchestratorSession:
             return
         self.stats["video_omni_frames"] += 1
         now_ms = int(self.clock.now() * 1000 // SR)
+        if self.vlm_runner is not None:
+            self._maybe_feed_omni_runner(
+                jpeg, now_ms, omni_every_frame=True, count_omni_stat=False)
+            return
         if self._vlm_box_draw:
             need_state = False
             if self._state_client is not None and self.omni is not None:
@@ -1543,12 +1673,42 @@ class OrchestratorSession:
         Δ 是"距上次节拍"的实际间隔 —— 配置 500ms 时真机（25fps）会落在
         ~520ms（帧网格向上取整），看这条日志就能确认节拍有没有轮到。
         """
-        if not self._state_feed_debug:
+        if self._state_feed_debug:
+            hist = getattr(self.omni, "_frame_history", None)
+            if hist is None and self.vlm_runner is not None:
+                hist = self.vlm_runner._state_frames
+            logger.info("[%s] [state供帧] 节拍轮到 t=%dms Δ=%dms 历史=%d帧 fps=%.1f",
+                        self.session_id, frame_ms, frame_ms - prev_ms,
+                        len(hist) if hist is not None else 0, self._state_fps)
+
+    def _maybe_feed_omni_runner(self, jpeg: bytes, now_ms: int, *,
+                                omni_every_frame: bool,
+                                count_omni_stat: bool) -> None:
+        """VlmRunner 模式：按帧/会话时刻闸门把中继帧喂给 Runner。"""
+        if not self._omni_vision:
             return
-        hist = getattr(self.omni, "_frame_history", None)
-        logger.info("[%s] [state供帧] 节拍轮到 t=%dms Δ=%dms 历史=%d帧 fps=%.1f",
-                    self.session_id, frame_ms, frame_ms - prev_ms,
-                    len(hist) if hist is not None else 0, self._state_fps)
+        r = self.vlm_runner
+        state_on = getattr(r, "state_client", None) is not None
+        runner_omni = getattr(r, "omni", None) is not None
+        conv_omni = self.omni is not None
+        need_state = False
+        if state_on and now_ms - self._last_state_ms >= self._state_feed_ms:
+            prev_ms = self._last_state_ms
+            self._last_state_ms = now_ms
+            need_state = True
+            self._log_state_feed(now_ms, prev_ms)
+        need_omni = False
+        if runner_omni or conv_omni:
+            if omni_every_frame:
+                need_omni = True
+            elif now_ms - self._last_omni_ms >= self.OMNI_INTERVAL_MS:
+                self._last_omni_ms = now_ms
+                need_omni = True
+        if not need_state and not need_omni:
+            return
+        self._schedule_vlm_feed(
+            jpeg, now_ms * SR // 1000, need_state, need_omni, now_ms,
+            count_omni_stat=count_omni_stat)
 
     def _maybe_feed_omni(self, jpeg: bytes, now_ms: int) -> None:
         """按 1s 边界把**同一份字节**转给 OmniLLM。
@@ -1557,6 +1717,10 @@ class OrchestratorSession:
         抽帧节奏与音频时间轴一致，且与旧行为（每 10 个音频块一次）等价。
         ⚠️ 只在真机路径（`on_video_face`）调用；replay 走 `on_video_omni`。
         """
+        if self.vlm_runner is not None:
+            self._maybe_feed_omni_runner(
+                jpeg, now_ms, omni_every_frame=False, count_omni_stat=True)
+            return
         if self.omni is None or not self._omni_vision:
             return
         if self._vlm_box_draw:
@@ -1708,8 +1872,10 @@ class OrchestratorSession:
                     logger.warning("[%s] VLM 画框失败，发原帧: %s",
                                    self.session_id, exc)
                     drawn = jpeg
-            if self.closed or self.omni is None:
+            if self.closed:
                 return
+            runner = self.vlm_runner
+            legacy = self.omni
             if need_state:
                 try:
                     from . import vlm_box
@@ -1722,16 +1888,29 @@ class OrchestratorSession:
                     logger.warning("[%s] VLM 九宫格绘制失败，发原帧: %s",
                                    self.session_id, exc)
                     state_drawn = jpeg
-                self.omni.offer_state_frame(state_drawn)
                 fid = self._emit_vlm_frame_debug(frame_ms, state_drawn,
                                                  "state")
-                if fid is not None:
-                    self.omni.note_state_frame_id(fid)
+                if runner is not None and getattr(
+                        runner, "state_client", None) is not None:
+                    runner.offer_state_frame(state_drawn, frame_t,
+                                             frame_id=fid)
+                elif legacy is not None and self._state_client is not None:
+                    legacy.offer_state_frame(state_drawn)
+                    if fid is not None:
+                        note = getattr(legacy, "note_state_frame_id", None)
+                        if callable(note):
+                            note(fid)
             if need_omni:
-                self.omni.offer_frame(drawn)
                 fid = self._emit_vlm_frame_debug(frame_ms, drawn, "omni")
-                if fid is not None:
-                    self.omni.note_pending_frame_id(fid)
+                if runner is not None and getattr(
+                        runner, "omni", None) is not None:
+                    runner.offer_omni_frame(drawn, frame_t, frame_id=fid)
+                elif legacy is not None:
+                    legacy.offer_frame(drawn)
+                    if fid is not None:
+                        note = getattr(legacy, "note_pending_frame_id", None)
+                        if callable(note):
+                            note(fid)
                 if self._dump_on and _KEEP_FACE_MJPEG:
                     self._dump_omni.append((frame_ms, drawn))
                 if count_omni_stat:
@@ -2326,6 +2505,24 @@ class OrchestratorSession:
         if not self._desc_enabled:
             logger.debug("收到 Describe(%s) 但描述模式已关 —— 忽略", stage)
             return
+        if self.vlm_runner is not None:
+            if stage == "full":
+                if not self._desc_started:
+                    self._desc_started = True
+                    self._desc_last_done_at = time.monotonic()
+                    self.vlm_runner.arm_description()
+                    logger.info("[%s] 开始滚动描述（VlmRunner，间隔 %.1fs，"
+                                "首次为全量）—— 点火：切入 GREET",
+                                self.session_id, self._desc_interval)
+                self.vlm_runner.request_full("greet")
+                logger.info("[%s] 触发起点全量描述（VlmRunner）", self.session_id)
+            else:
+                accepted = self.vlm_runner.request_description(stage)
+                logger.info("[%s] 触发%s描述（VlmRunner） accepted=%s",
+                            self.session_id,
+                            "起点全量" if stage == "full" else "每轮",
+                            accepted)
+            return
         if stage == "full":
             self._arm_desc_loop(reason="切入 GREET")
         await self._do_describe(stage)
@@ -2342,7 +2539,10 @@ class OrchestratorSession:
         # 起始时刻先记上：万一这次全量的 done 没回来，超时分支也要能
         # 把滚动增量接上（否则"首份描述丢了 ⇒ 永远不再描述"）。
         self._desc_last_done_at = time.monotonic()
-        self._ensure_desc_loop()
+        if self.vlm_runner is not None:
+            self.vlm_runner.arm_description()
+        else:
+            self._ensure_desc_loop()
         logger.info("[%s] 开始滚动描述（间隔 %.1fs，首次为全量）—— 点火：%s",
                     self.session_id, self._desc_interval, reason)
         return True
@@ -2366,6 +2566,13 @@ class OrchestratorSession:
     def _start_desc_on_asr(self, text: str) -> None:
         """首个带文本的 ASR 结果 ⇒ 若无 GREET 也已发生，补一次全量描述。"""
         if not self._desc_enabled or not text or not text.strip():
+            return
+        if self.vlm_runner is not None:
+            if not self._arm_desc_loop(reason="首个 ASR 文本（IC 未判 GREET）"):
+                return
+            logger.info("[%s] 首个 ASR 文本（%d 字）⇒ 无 GREET 也点火的全量 "
+                        "VLM 描述（VlmRunner）", self.session_id, len(text))
+            self.vlm_runner.request_full("first_asr")
             return
         if not self._arm_desc_loop(reason="首个 ASR 文本（IC 未判 GREET）"):
             return
@@ -2398,13 +2605,28 @@ class OrchestratorSession:
         """
         if not (self._desc_enabled and self._desc_on_turn_boundary):
             return
-        if not self._desc_started or self.omni is None:
+        if self.vlm_runner is None and (
+                not self._desc_started or self.omni is None):
+            return
+        if self.vlm_runner is not None and not self._desc_started:
             return
         seg = int(getattr(self.asr, "finals", 0))
         if seg == self._desc_last_segment_id:
             # 同一段关闭可能来多条 offline（收尾帧）—— 只算一次
             return
         self._desc_last_segment_id = seg
+        if self.vlm_runner is not None:
+            if not self.vlm_runner.note_turn_end():
+                self.stats["omni_desc_skipped_busy"] = \
+                    self.stats.get("omni_desc_skipped_busy", 0) + 1
+                logger.debug("[%s] 断句（段 %d）撞上在途描述 —— 跳过，不排队",
+                             self.session_id, seg)
+                return
+            self.stats["omni_desc_on_boundary"] = \
+                self.stats.get("omni_desc_on_boundary", 0) + 1
+            logger.info("[%s] VAD 断句（段 %d）⇒ 触发每轮描述（VlmRunner，不等待）",
+                        self.session_id, seg)
+            return
         # ⚠️ 还要看**已排进队列但还没跑起来**的任务：`_start_desc_on_asr`
         #    在首句时刚 `create_task` 了一个全量，而它在真正执行前不会置
         #    `_desc_inflight` —— 只看那个标记会在这里再补发一条增量。
@@ -3264,11 +3486,7 @@ class OrchestratorSession:
                     samples=seg, sample_start=self._fanout_sample_pos))
                 self._fanout_sample_pos += int(seg.size)
                 self._execute_state_emission(em)
-            if self.omni is not None:
-                try:
-                    await self.omni.push_audio(seg)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("Omni push 失败: %s", exc)
+            await self._offer_vlm_audio(seg)
 
     # ------------------------------------------------------------------ #
     #  downstream
@@ -3435,6 +3653,12 @@ class OrchestratorSession:
             )
         if self.face_worker is not None:
             self.face_worker.start()
+        if self.vlm_runner is not None:
+            try:
+                await self.vlm_runner.start()
+            except Exception as exc:  # noqa: BLE001
+                logger.error("[%s] VlmRunner 启动失败: %s",
+                             self.session_id, exc)
         # state head 的节拍**不等 GREET**：会话一起来就按帧跑（描述链路
         # 关掉时 `_arm_desc_loop` 不点火，但 Jev 仍要出状态）。
         self._ensure_state_loop()
@@ -3575,6 +3799,13 @@ class OrchestratorSession:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("丢弃暂停中的播报失败: %s", exc)
         # 每个组件的关闭都加超时，避免一个卡住拖死整个会话清理
+        if self.vlm_runner is not None:
+            try:
+                await asyncio.wait_for(self.vlm_runner.close(), timeout=8.0)
+            except asyncio.TimeoutError:
+                logger.warning("vlm_runner 关闭超时（8s）")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("vlm_runner 关闭异常: %s", exc)
         for comp, name in ((self.aec, "aec"), (self.asr, "asr"),
                            (self.omni, "omni"), (self.tts, "tts")):
             if comp is not None:

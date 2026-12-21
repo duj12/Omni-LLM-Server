@@ -22,6 +22,9 @@ from ..downstream.interface import (
     FaceWake, OmniDescription, OmniState, PlaybackReceipt, Tick,
     Speak, Cancel, PauseTts, ResumeTts,
 )
+from multimodal_state_manager.types import (
+    VlmDescriptionUpdate, VlmStateUpdate, VlmVisionUpdate,
+)
 from .agent import AgentClient
 
 logger = logging.getLogger(__name__)
@@ -671,6 +674,19 @@ class InteractionDownstream:
 
     def _feed(self, ev: DownstreamEvent) -> None:
         """把事件映射成 IC 的 ``apply_*``（**只投队列，立即返回**）。"""
+        # ⚠️ VLM 事件来自子模块 MultiModalStateManager（VlmRunner 喂入原始
+        #    VLM 输出后的事件）；缓存/合并/情绪融合/滞回/新鲜度都已由管理器
+        #    完成，这里只把管理器的结果接到 IC / Agent 与调试旁路。
+        if isinstance(ev, VlmStateUpdate):
+            self._on_vlm_state_update(ev)
+            return
+        if isinstance(ev, VlmDescriptionUpdate):
+            self._on_vlm_description_update(ev)
+            return
+        if isinstance(ev, VlmVisionUpdate):
+            self._on_vlm_vision_update(ev)
+            return
+
         # ⚠️ OmniDescription **放在可用性判据之前** —— 它只写本对象的缓存，
         #    不调 `ic.apply`，与 IC 在不在无关。放在后面会被那条 `return`
         #    连带跳过，于是"IC 掉线 ⇒ VLM 缓存永远是空"，而症状（Agent 收到
@@ -925,6 +941,42 @@ class InteractionDownstream:
             "[%s] 当前 InteractionCore 版本不支持 %s —— 这部分状态不会传给 IC"
             "（属于预期：共享树上的 IC 还是 P05 之前；升级 IC 并重开会话后"
             "自动生效，编排侧不用改）", self.session_id, what)
+
+    # ------------------------------------------------------------------ #
+    #  VLM（子模块 VlmRunner → 管理器输出）
+    # ------------------------------------------------------------------ #
+
+    def _on_vlm_state_update(self, ev: VlmStateUpdate) -> None:
+        """管理器已接受的 E2 快照（滞回/槽位/情绪融合都已完成）。"""
+        self._emit_vlm_state(
+            int(ev.t) * 1000 // 16000, ev.stage,
+            dict(ev.state or {}), dict(ev.confidence or {}),
+            int(ev.latency_ms or 0), str(ev.model or ""),
+            list(ev.source_frame_ids or []))
+        logger.info("[%s] [VLM state] stage=%s %dms 模型=%s 槽位=%d"
+                    "（VlmRunner）", self.session_id, ev.stage,
+                    ev.latency_ms, ev.model or "-", len(ev.state or {}))
+
+    def _on_vlm_description_update(self, ev: VlmDescriptionUpdate) -> None:
+        """管理器已接受的 Omni 描述（空/无变化已在管理器过滤）。"""
+        text = str(ev.text or "")
+        self._vlm_at = time.monotonic()
+        self._vlm_stage = ev.stage or self._vlm_stage
+        self._emit_vlm_desc(
+            int(ev.t) * 1000 // 16000, ev.stage, text,
+            source_frame_id=ev.source_frame_id)
+        logger.info("[%s] VLM 描述已更新（stage=%s）%d 字（VlmRunner）：%r",
+                    self.session_id, ev.stage, len(text), text[:400])
+
+    def _on_vlm_vision_update(self, ev: VlmVisionUpdate) -> None:
+        """管理器合成的八键视觉快照 → IC `apply_vision` / Agent 视觉背景。"""
+        agent_text = str(ev.agent_text or "")
+        if agent_text:
+            self._vlm = agent_text
+        self._vlm_stage = ev.stage or self._vlm_stage
+        merged = dict(ev.vision or {})
+        self._push_vision_to_ic(merged)
+        self._emit_visual_background(len(self._vlm), have_state=bool(merged))
 
     # ------------------------------------------------------------------ #
     #  VLM 描述缓存（`Describe` 触发 → `OmniDescription` 落这里）

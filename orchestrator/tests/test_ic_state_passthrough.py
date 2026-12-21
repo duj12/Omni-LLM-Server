@@ -301,6 +301,61 @@ def test_vision_skipped_when_unparsed() -> None:
           "原文仍留给 Agent（这是本改动唯一的安全阀）")
 
 
+def test_manager_vision_update_forwarded() -> None:
+    """子模块管理器产出的 VlmVisionUpdate 直接进 IC / Agent（不再本地合并）。"""
+    print("\n== VlmRunner 管理器事件：VlmVisionUpdate → apply_vision ==")
+    from multimodal_state_manager.types import VlmVisionUpdate
+
+    d = _mk({"apply_asr": _ASR_P05, "apply_vision": _VISION_P05})
+    vision = {
+        "ATTENTION": "面向屏幕", "ACTION": "无", "EMOTION": "平静",
+        "FEATURE": "青年女性，棕色上衣", "BEHAVIOR": "站立 3 秒",
+        "RELATION": "单人", "ENV": "办公桌周围", "POSITION": "画面中央",
+    }
+    ev = VlmVisionUpdate(t=32000, vision=vision,
+                         agent_text="STATE_JSON: {...}\nATTENTION: 面向屏幕",
+                         stage="full")
+    d._feed(ev)
+    kw = d.ic.last("apply_vision")
+    check(d.ic.count("apply_vision") == 1, "发了一次 apply_vision")
+    check(kw.get("attention") == "面向屏幕"
+          and kw.get("feature") == "青年女性，棕色上衣",
+          "八键小写透传到 IC")
+    check("updated_at_ms" not in kw, "不传 updated_at_ms")
+    check(d._vlm.startswith("STATE_JSON"), "Agent 载荷使用管理器 agent_text")
+
+
+def test_manager_vlm_events_debug_callbacks() -> None:
+    """VlmStateUpdate / VlmDescriptionUpdate 的调试回传与采样→毫秒换算。"""
+    print("\n== VlmRunner 管理器事件：vlm.state / vlm.desc 调试回调 ==")
+    from multimodal_state_manager.types import (
+        VlmDescriptionUpdate, VlmStateUpdate,
+    )
+    from orchestrator.interaction.downstream import InteractionDownstream
+
+    states: list = []
+    descs: list = []
+    d = InteractionDownstream(
+        "inprocess", "", session_id="t-vlm-runner-events",
+        ic_mode="inprocess",
+        on_vlm_state=lambda **kw: states.append(kw),
+        on_vlm_desc=lambda **kw: descs.append(kw))
+    d.ic = FakeIC({"apply_vision": _VISION_P05})
+    d._feed(VlmStateUpdate(t=16000, stage="full",
+                           state={"ENV": {"scene": {"label": "office"}}},
+                           confidence={"ENV.scene": 0.9}, latency_ms=12,
+                           model="onejev", source_frame_ids=[3]))
+    check(len(states) == 1 and states[0]["t_ms"] == 1000
+          and states[0]["source_frame_ids"] == [3],
+          f"state 回调 t_ms/stage/id（实际 {states}）")
+    d._feed(VlmDescriptionUpdate(t=32000, stage="turn", text="ENV: 展厅",
+                                 state={"ENV": "展厅"}, rendered="ENV: 展厅",
+                                 source_frame_id=4))
+    check(len(descs) == 1 and descs[0]["t_ms"] == 2000
+          and descs[0]["source_frame_id"] == 4,
+          f"desc 回调 t_ms/source_frame_id（实际 {descs}）")
+
+
 
 @pytest.fixture(autouse=True)
 def no_external_probe(monkeypatch):

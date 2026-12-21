@@ -440,11 +440,24 @@ async def build_session(sid: str, cfg: Settings, send_to_client,
             omni_prompt = str(hello["system_prompt"]).strip()
             logger.info("[%s] OmniLLM 系统提示词被客户端覆盖（%d 字）",
                         sid, len(omni_prompt))
-        sess.omni = OmniClient(
-            cfg.omni_url, system_prompt=omni_prompt,
-            on_event=on_omni_event, verify_ssl=cfg.verify_ssl,
-            turn_trigger=cfg.omni_turn_trigger,
-        )
+        if describe_on:
+            # 描述模式：VLM 由子模块 VlmRunner 驱动（宿主只喂音视频/触发），
+            # 不再由 session 自己持 OmniClient + 描述循环。
+            sess.setup_vlm_runner(system_prompt=omni_prompt)
+            logger.info("[%s] OmniLLM 人设 = 描述助手（%d 字）；"
+                        "VLM 走 multimodal-state-manager VlmRunner",
+                        sid, len(omni_prompt))
+        else:
+            sess.omni = OmniClient(
+                cfg.omni_url, system_prompt=omni_prompt,
+                on_event=on_omni_event, verify_ssl=cfg.verify_ssl,
+                turn_trigger=cfg.omni_turn_trigger,
+            )
+            # 状态链（OneJev）即使描述关也走子模块 VlmRunner；
+            # 对话用 OmniClient 仍由 session 自己持有。
+            if (sess.perception_mode == "full"
+                    and bool(getattr(cfg, "omni_state_head", False))):
+                sess.setup_vlm_runner(system_prompt="")
 
     # ---- TTS ----
     if cfg.enable_tts:
@@ -951,8 +964,10 @@ async def handle_client(ws, cfg: Settings) -> None:
         # ⚠️ 这里报的是**本会话实际生效**的值（含客户端刚覆盖的部分），
         #    这样"输入框里显示什么 = 真的在用什么"。
         _defaults: Dict[str, Any] = {
-            "system_prompt": (sess.omni.system_prompt
-                              if sess.omni is not None else ""),
+            "system_prompt": (
+                sess.vlm_system_prompt if sess.vlm_system_prompt
+                else (sess.omni.system_prompt
+                      if sess.omni is not None else "")),
         }
         if sess.asr is not None:
             from orchestrator.asr.client import AsrConfig as _AsrConfig
