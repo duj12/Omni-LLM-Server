@@ -1,5 +1,12 @@
 # VLM 送帧画人脸框 + vlm_replay（2026-12-16）
 
+> **2026-12-21 补充**：本文 A.2 记录的 session 侧选帧/等待/画框实现已迁移到
+> `vendor/multimodal-state-manager`：`VlmRunner.offer_frame()` 接收原始 25fps 帧并按媒体时间
+> 2fps 抽帧，`FaceBoxTracker` + `vlm/box.py` 完成按帧 `t` 对齐人脸框、九宫格/红框绘制；
+> 编排侧只保留 `orchestrator/vlm_box.py` 兼容 shim。当前契约以
+> `vendor/multimodal-state-manager/docs/service_contracts.md` 为准。本文保留作
+> 本次功能初始设计与 `vlm_replay.py` 的参考。
+
 本改动包含两部分：
 
 - **A. VLM 送帧画人脸框**：在发给 VLM（Qwen3-Omni 主流 + state head）的帧**副本**上

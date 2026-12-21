@@ -28,15 +28,15 @@ AEC 是可选清洗环节，只调一次；不能两路各自调 AEC。
 
 ### 感知状态管理（`vendor/multimodal-state-manager`）
 
-`orchestrator` 通过 [`_vendor.py`](_vendor.py) 把包目录加入 `sys.path`；`speaker.py`、
-`asr/lip_cut.py`、`asr/lip_confirm.py`、`asr/spk_cut.py` 保留为兼容导出 shim。详细说明见
-[包 README](../vendor/multimodal-state-manager/README.md) 与
-[算法文档](../vendor/multimodal-state-manager/docs/algorithm.md)。
+`orchestrator` 通过 [`_vendor.py`](_vendor.py) 把包目录加入 `sys.path`；`omni/{client,describe,state_client,state_schema}.py`、`vlm_box.py`、
+`speaker.py`、`asr/lip_cut.py`、`asr/lip_confirm.py`、`asr/spk_cut.py` 都只是兼容导出 shim（真实实现在子模块）。详细说明见
+[包 README](../vendor/multimodal-state-manager/README.md)、
+[算法文档](../vendor/multimodal-state-manager/docs/algorithm.md) 与
+[服务契约](../vendor/multimodal-state-manager/docs/service_contracts.md)。
 
-- **输入**：人脸服务原始响应（旧 `state` + `robot-multi-v2` `faces[]`）、后-AEC 音频块、
-  ASR WebSocket 原始消息、AEC 感知窗口、声纹推理结果。
-- **输出**：canonical 事件（`face.*` / `asr.*` / `asr.speaker`）、逐块音频路由
-  （`asr` 发送 / `hold` 暂压 / `none` 丢弃）与切分动作（`EndUtterance` / `CutSegment`）。
+- **输入**：人脸服务原始响应（旧 `state` + `robot-multi-v2` `faces[]`，经子模块 FaceStateNormalizer 归一化）与每帧 `FaceObservation`（带 `t / box / frame_size`，25fps）、后-AEC 音频块、ASR WebSocket 原始消息、AEC 感知窗口、声纹推理结果。
+- **输出**：canonical 事件（`face.*` / `asr.*` / `asr.speaker` / `vlm.*`）、逐块音频路由（`asr` 发送 / `hold` 暂压 / `none` 丢弃）与切分动作（`EndUtterance` / `CutSegment`）。
+- **VLM（`ORCH_OMNI_DESCRIBE=1` 默认）**：会话通过子模块 `VlmRunner` 驱动 OneJev state head + Qwen3-Omni；编排侧只把**原始 25fps 视频帧**（`vlm_runner.offer_frame(jpeg, t_sample)`）、post-AEC 音频（`offer_audio`）和触发（`arm_description` / `request_full` / `note_turn_end` / `note_speech`）喂给 Runner。抽帧（state / Omni 均默认 2fps，媒体时间门控）、人脸框按 `t` 对齐与绘制（state 九宫格+红框、Omni 红框，`vlm/box.py`）都在 Runner 内完成；管理器的 `VlmStateUpdate` / `VlmDescriptionUpdate` / `VlmVisionUpdate` 经 `on_emission` 回编排并进 downstream：`VlmVisionUpdate` → IC `apply_vision` 与 Agent 视觉背景（`agent_text`），`VlmStateUpdate` / `VlmDescriptionUpdate` → 调试回传（`vlm.state` / `vlm.desc`）。非描述模式只需 state 时 Runner 只跑 OneJev 链，对话用 `OmniClient` 仍由会话持有并复用同一份画框帧（`omni_sink`）。
 - **不向 ASR 发送静音**：非说话音频直接丢弃、不补零；说话结束时宿主发送
   `{"is_speaking": false}` 收句。`AsrTimeline` 维护会话采样轴与 ASR 流局部时间的映射。
 - **切分与重叠**：有人脸时按逐脸 `speaking` 与说话人确认切分，声纹辅助边界；多人持续
@@ -89,30 +89,35 @@ setsid -f bash orchestrator/run_orch_robot.sh </dev/null >/dev/null 2>&1
 ### state head（OneJev 带置信度的 E2 状态；机器人/AGV 脚本默认开）
 
 `run_orch_robot.sh` 与 `run_orch_agv.sh` 默认启用（`ORCH_STATE_HEAD=1`），其它启动脚本仍默认关。
-开启后编排按独立定时器（默认 1s）请求旁挂的
-`omnillm-state-head:22520`（`POST /v1/state`）。模型为 **OneJev 1.6-0.8B**（Flide），
+开启后由子模块 `VlmRunner` 按独立节拍（默认 1s）请求旁挂的
+`omnillm-state-head:22520`（`POST /v1/state`）；状态帧由 `VlmRunner.offer_frame` 从
+25fps 视频流按 `ORCH_STATE_FPS`（默认 2.0）抽帧，并按帧 `t` 对齐人脸框、画 3×3 九宫格（`ORCH_VLM_BOX_DRAW=1` 时再叠红框）。模型为 **OneJev 1.6-0.8B**（Flide），
 用 typed-question 回答 13~14 个 closed-enum 问题，输出
 `Social_State_Schema_v2_1_Lite` 的 E2（`{label, confidence}`）。部署、接口与 GPU0
 共卡约束见根目录 [README](../README.md) 和 [`state_head/README.md`](../state_head/README.md)。
 
-两条链独立、互不等待：Jev 按 1Hz 独立刷新；Qwen3-Omni 每轮出完整八键文本描述
+两条链独立、互不等待：state 链按 2fps×1s 节拍刷新；Qwen3-Omni 由 `VlmRunner` 的模板/节拍触发，每轮出完整八键文本描述
 （`ORCH_TEXT_DESC_ONLY=1` 时只出 `FEATURE` / `ENV` 两行自由文本）。每次发布合成完整
 8 键，E2 覆盖枚举槽位，文本补自由文本槽位；`on_answer` 不等它们。
 
 | 配置 | 默认 | 说明 |
 |---|---|---|
 | `ORCH_STATE_HEAD` | `0`（机器人脚本 `1`） | 总开关；0 = 纯文本 E0 状态 |
-| `ORCH_STATE_URL` | `http://127.0.0.1:22520` | state head 地址 |
+| `ORCH_STATE_URL` | `http://127.0.0.1:22520` | state head 地址（机器人/AGV 脚本指向 `104:22520`） |
 | `ORCH_STATE_INTERVAL_S` | `1.0` | Jev 独立节拍；0 = 跟随文本触发 |
 | `ORCH_STATE_STAGE` | `full` | `full` 含 `env.scene`（14 问） |
 | `ORCH_STATE_TIMEOUT_S` | `0.8` | 超时丢弃本轮 state |
-| `ORCH_STATE_FPS` / `ORCH_STATE_N_FRAMES` | `2.0` / 自动 | 供帧节拍与帧数（自动 = `int(fps)+1`） |
+| `ORCH_STATE_FPS` / `ORCH_STATE_N_FRAMES` | `2.0` / 自动 | state 抽帧节拍与帧数（自动 = `int(fps)+1`） |
+| `ORCH_VLM_FPS` | `2.0` | Qwen3-Omni 主流抽帧率（Runner 媒体时间门控） |
 | `ORCH_STATE_MAX_PX` | `640` | 发前缩图长边 |
 | `ORCH_STATE_SLOTS` | 空 | 槽位白名单；空 = 全量。非空仅作回滚，且与 `ORCH_TEXT_DESC_ONLY=1` 互斥 |
 | `ORCH_TEXT_DESC_ONLY` | `1` | Omni 只出两行自由文本描述（需 state head 开启） |
 | `ORCH_OMNI_DELTA_INTERVAL_S` | `1.0` | 文本视觉描述定时触发间隔 |
 | `ORCH_OMNI_DELTA_ALWAYS` | `1` | 定时触发不看语音活动；0 = 仅静默时补 |
-| `ORCH_STATE_FEED_DEBUG` | `0` | 打印 state 供帧/节拍调试日志 |
+| `ORCH_VLM_BOX_DRAW` | `0`（机器人/AGV 脚本 `1`） | 送 VLM 帧副本画红框 + 切 `*_BOX` 提示词/题面 |
+| `ORCH_VLM_BOX_WAIT` / `ORCH_VLM_BOX_TIMEOUT_MS` / `ORCH_VLM_BOX_POLL_ROUNDS` | `1` / `50` / `5` | A 策略：按帧 `t` 等精确人脸框；`WAIT=0` 直接走 B |
+| `ORCH_VLM_BOX_HOLD_MS` | `400` | B 策略：最新有效人脸观测保持窗口 |
+| `ORCH_STATE_FEED_DEBUG` | `0` | 打印 state 供帧/节拍与 `[VLM画框]` 对齐调试日志（传给 `vlm_box_debug`） |
 
 `ORCH_STATE_FEED_DEBUG=1` 用于排查供帧节拍。scheduled 请求连续失败 5 次后客户端熔断
 30s，半开自动恢复。离线契约测试：`python -m orchestrator.tests.test_state_merge`。
@@ -240,10 +245,11 @@ editable 安装需先卸载。Agent 协议与生成命令见 [agent-protocol REA
   与 `noise.burst`。
 - P05 的 barge 状态机通过 `DecisionProbe` 获取打断判据（默认地址由 IC 包提供，
   `ORCH_IC_DECISION_PROBE=0` 仅排障）。
-- 视觉描述：`ORCH_OMNI_DESCRIBE=1` 时 Omni 作为描述器，GREET 起点发一次 full，之后每轮
-  发完整八键快照；由 ASR 断句点和定时器（默认 1s，`ORCH_OMNI_DELTA_ALWAYS=1` 不限制语音
-  活动）触发，没有新鲜视频帧时不触发。`AgentAction.transcript` 始终是 ASR 字符串，视觉
-  通过独立的 `vlm` 字段发送。
+- 视觉描述：`ORCH_OMNI_DESCRIBE=1` 时由子模块 `VlmRunner` 驱动 Omni 描述链；GREET 起点
+  `request_full()` 发一次 full，之后每轮发完整八键快照；由 ASR 断句点（`note_turn_end`）和
+  定时器（默认 1s，`ORCH_OMNI_DELTA_ALWAYS=1` 不限制语音活动）触发，没有新鲜视频帧时不
+  触发。`AgentAction.transcript` 始终是 ASR 字符串，视觉通过独立的 `vlm` 字段发送
+  （来自管理器 `VlmVisionUpdate`）。
 
 ## HTTP / WebSocket
 
@@ -454,9 +460,11 @@ orchestrator/
   aec/client.py                AEC WebSocket 客户端
   asr/client.py                ASR WebSocket 传输（真实音频 push + is_speaking=false）
   asr/{lip_cut,lip_confirm,spk_cut}.py  兼容导出 shim
-  omni/client.py               OmniLLM 客户端
-  omni/describe.py             Qwen3-Omni 视觉描述
-  omni/state_client.py         OneJev state head 客户端
+  omni/client.py               兼容 shim（Qwen3-Omni 客户端实现在子模块 vlm/omni_client.py）
+  omni/describe.py             兼容 shim（提示词/解析实现在子模块 vlm/text.py）
+  omni/state_client.py         兼容 shim（OneJev 客户端实现在子模块 vlm/state_client.py）
+  omni/state_schema.py         兼容 shim（E2 schema 实现在子模块 vlm/schema.py）
+  vlm_box.py                   兼容 shim（画框/框对齐实现在子模块 vlm/box.py）
   tts/client.py                TTS 客户端 + MockTtsClient
   face/
     g1face_provider.py         本地 G1 g1face 适配（单会话）
