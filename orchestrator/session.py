@@ -279,27 +279,11 @@ class OrchestratorSession:
         #: state 供帧**调试日志**（`ORCH_STATE_FEED_DEBUG=1`，默认关）。
         self._state_feed_debug = bool(
             config.get("omni_state_feed_debug", False))
-        # ---- VLM 送帧画人脸框（配置见 config.py）--------------------------
+        # ---- VLM 送帧画人脸框（对齐/绘制在子模块 VlmRunner）-------------
         self._vlm_box_draw = bool(config.get("omni_vlm_box_draw", False))
-        _vlm_wait = config.get("omni_vlm_box_wait", True)
-        self._vlm_box_wait = True if _vlm_wait is None else bool(_vlm_wait)
-        _vlm_timeout = config.get("omni_vlm_box_timeout_ms", 50)
-        self._vlm_box_timeout_ms = max(
-            0, int(50 if _vlm_timeout is None else _vlm_timeout))
-        _vlm_rounds = config.get("omni_vlm_box_poll_rounds", 5)
-        self._vlm_box_poll_rounds = max(
-            1, int(5 if _vlm_rounds is None else _vlm_rounds))
-        _vlm_hold = config.get("omni_vlm_box_hold_ms", 400)
-        self._vlm_box_hold_ms = max(
-            0, int(400 if _vlm_hold is None else _vlm_hold))
-        #: `obs.t`（采样轴）→ `(valid, box, src_w, src_h)` 小缓存（A 精确配对）
-        self._face_box_obs: Dict[int, tuple] = {}
-        #: `(arrive_monotonic, valid, box, src_w, src_h)`（B 近似兜底）
-        self._latest_box_obs: Optional[tuple] = None
         #: 最近一次 VLM 送帧等待人脸框的耗时（ms；画框关闭时恒 0）。
         #: 供 state/omni 返回日志随行上报 —— 请求前捕获，与这组帧最接近。
         self._last_box_wait_ms: float = 0.0
-        self._vlm_box_tasks: set = set()
         #: 客户端在 session.start 显式带 vlm_debug=true 时才回传调试消息
         self._vlm_debug = False
         #: 仅 vlm_debug：vlm.frame 的自增 frame_id（对齐回放的帧身份）
@@ -537,6 +521,20 @@ class OrchestratorSession:
             "vlm_desc_on_turn_boundary": bool(
                 cfg.get("omni_desc_on_turn_boundary", True)),
             "vlm_box_draw": bool(cfg.get("omni_vlm_box_draw", False)),
+            "vlm_box_wait": (
+                True if cfg.get("omni_vlm_box_wait") is None
+                else bool(cfg.get("omni_vlm_box_wait"))),
+            "vlm_box_timeout_ms": max(0, int(
+                50 if cfg.get("omni_vlm_box_timeout_ms") is None
+                else cfg.get("omni_vlm_box_timeout_ms"))),
+            "vlm_box_poll_rounds": max(1, int(
+                5 if cfg.get("omni_vlm_box_poll_rounds") is None
+                else cfg.get("omni_vlm_box_poll_rounds"))),
+            "vlm_box_hold_ms": max(0, int(
+                400 if cfg.get("omni_vlm_box_hold_ms") is None
+                else cfg.get("omni_vlm_box_hold_ms"))),
+            "vlm_box_debug": bool(cfg.get("omni_state_feed_debug", False)),
+            "vlm_omni_fps": float(cfg.get("omni_vlm_fps", 2.0) or 2.0),
         })
         return cfg
 
@@ -580,6 +578,9 @@ class OrchestratorSession:
                 raw_cfg.get("omni_describe_delta_instruction", "") or ""),
             turn_trigger=str(raw_cfg.get("omni_turn_trigger", "asr") or "asr"),
             verify_ssl=bool(raw_cfg.get("verify_ssl", False)),
+            on_frame=self._vlm_frame_callback,
+            omni_sink=(self._offer_external_omni_frame
+                       if self.omni is not None else None),
             clock=time.monotonic,
         )
         logger.info(
@@ -1623,26 +1624,11 @@ class OrchestratorSession:
             # 视觉对 Omni 关闭：这一路的意义就是"给 Omni 看"，不发就没必要
             # 计数/落盘（否则 dump 里会出现 Omni 根本没看到的帧）。
             return
-        self.stats["video_omni_frames"] += 1
         now_ms = int(self.clock.now() * 1000 // SR)
         if self.vlm_runner is not None:
-            self._maybe_feed_omni_runner(
-                jpeg, now_ms, omni_every_frame=True, count_omni_stat=False)
+            self.vlm_runner.offer_frame(jpeg, now_ms * SR // 1000)
             return
-        if self._vlm_box_draw:
-            need_state = False
-            if self._state_client is not None and self.omni is not None:
-                if now_ms - self._last_state_ms >= self._state_feed_ms:
-                    prev_ms = self._last_state_ms
-                    self._last_state_ms = now_ms
-                    need_state = True
-                    self._log_state_feed(now_ms, prev_ms)
-            need_omni = self.omni is not None
-            if need_state or need_omni:
-                self._schedule_vlm_feed(
-                    jpeg, now_ms * SR // 1000, need_state, need_omni,
-                    now_ms, count_omni_stat=False)
-            return
+        self.stats["video_omni_frames"] += 1
         if self._dump_on and _KEEP_FACE_MJPEG:
             self._dump_omni.append((now_ms, jpeg))
         if self.omni is not None:
@@ -1650,19 +1636,6 @@ class OrchestratorSession:
             fid = self._emit_vlm_frame_debug(now_ms, jpeg, "omni")
             if fid is not None:
                 self.omni.note_pending_frame_id(fid)
-        # replay 只有这一路：state 帧历史的旁路供帧也要接上
-        # （replay 按自身 `--omni-fps` 发帧，须与 ORCH_STATE_FPS 配对，
-        # 见 docs/jev-state-changes-2026-12-15.md §5）。
-        # 九宫格不受 BOX_DRAW 门控 → state 帧也走后台绘制（draw=0 时无
-        # 框观测，只画网格）。
-        if self._state_client is not None and self.omni is not None:
-            if now_ms - self._last_state_ms >= self._state_feed_ms:
-                prev_ms = self._last_state_ms
-                self._last_state_ms = now_ms
-                self._log_state_feed(now_ms, prev_ms)
-                self._schedule_vlm_feed(jpeg, now_ms * SR // 1000,
-                                        need_state=True, need_omni=False,
-                                        frame_ms=now_ms)
 
     #: Omni 抽帧间隔（毫秒）—— 与旧前端 `frameCounter === 0`（10 块 = 1s）同义
     OMNI_INTERVAL_MS = 1000
@@ -1681,77 +1654,18 @@ class OrchestratorSession:
                         self.session_id, frame_ms, frame_ms - prev_ms,
                         len(hist) if hist is not None else 0, self._state_fps)
 
-    def _maybe_feed_omni_runner(self, jpeg: bytes, now_ms: int, *,
-                                omni_every_frame: bool,
-                                count_omni_stat: bool) -> None:
-        """VlmRunner 模式：按帧/会话时刻闸门把中继帧喂给 Runner。"""
-        if not self._omni_vision:
-            return
-        r = self.vlm_runner
-        state_on = getattr(r, "state_client", None) is not None
-        runner_omni = getattr(r, "omni", None) is not None
-        conv_omni = self.omni is not None
-        need_state = False
-        if state_on and now_ms - self._last_state_ms >= self._state_feed_ms:
-            prev_ms = self._last_state_ms
-            self._last_state_ms = now_ms
-            need_state = True
-            self._log_state_feed(now_ms, prev_ms)
-        need_omni = False
-        if runner_omni or conv_omni:
-            if omni_every_frame:
-                need_omni = True
-            elif now_ms - self._last_omni_ms >= self.OMNI_INTERVAL_MS:
-                self._last_omni_ms = now_ms
-                need_omni = True
-        if not need_state and not need_omni:
-            return
-        self._schedule_vlm_feed(
-            jpeg, now_ms * SR // 1000, need_state, need_omni, now_ms,
-            count_omni_stat=count_omni_stat)
-
     def _maybe_feed_omni(self, jpeg: bytes, now_ms: int) -> None:
-        """按 1s 边界把**同一份字节**转给 OmniLLM。
+        """真机路径（on_video_face）：VlmRunner 直接吃 25fps 原始帧。
 
-        ⚠️ 用**帧自己的会话时刻** `now_ms` 判断，不是墙上时钟 —— 这样
-        抽帧节奏与音频时间轴一致，且与旧行为（每 10 个音频块一次）等价。
-        ⚠️ 只在真机路径（`on_video_face`）调用；replay 走 `on_video_omni`。
+        抽帧（state 2fps / omni 2fps）、人脸框对齐与绘制都由子模块内部完成；
+        这里只做视觉开关门控。无 Runner 时保留旧的同步送帧兜底（测试用）。
         """
         if self.vlm_runner is not None:
-            self._maybe_feed_omni_runner(
-                jpeg, now_ms, omni_every_frame=False, count_omni_stat=True)
+            if self._omni_vision:
+                self.vlm_runner.offer_frame(jpeg, now_ms * SR // 1000)
             return
         if self.omni is None or not self._omni_vision:
             return
-        if self._vlm_box_draw:
-            # 闸门同步判定并推进（避免多帧并发重复触发），等待+画框放后台
-            need_state = False
-            if self._state_client is not None:
-                if now_ms - self._last_state_ms >= self._state_feed_ms:
-                    prev_ms = self._last_state_ms
-                    self._last_state_ms = now_ms
-                    need_state = True
-                    self._log_state_feed(now_ms, prev_ms)
-            need_omni = False
-            if now_ms - self._last_omni_ms >= self.OMNI_INTERVAL_MS:
-                self._last_omni_ms = now_ms
-                need_omni = True
-            if not need_state and not need_omni:
-                return
-            self._schedule_vlm_feed(
-                jpeg, now_ms * SR // 1000, need_state, need_omni, now_ms)
-            return
-        # 500ms/fps 档旁路（state 帧历史）**必须**排在 1s 闸的 early-return
-        # 之前，否则 1s 边界之间的帧进不了历史。九宫格不受 BOX_DRAW 门控
-        # → state 帧走后台绘制（draw=0 时无框观测，只画网格）。
-        if self._state_client is not None and self.omni is not None:
-            if now_ms - self._last_state_ms >= self._state_feed_ms:
-                prev_ms = self._last_state_ms
-                self._last_state_ms = now_ms
-                self._log_state_feed(now_ms, prev_ms)
-                self._schedule_vlm_feed(jpeg, now_ms * SR // 1000,
-                                        need_state=True, need_omni=False,
-                                        frame_ms=now_ms)
         if now_ms - self._last_omni_ms < self.OMNI_INTERVAL_MS:
             return
         self._last_omni_ms = now_ms
@@ -1759,166 +1673,25 @@ class OrchestratorSession:
         fid = self._emit_vlm_frame_debug(now_ms, jpeg, "omni")
         if fid is not None:
             self.omni.note_pending_frame_id(fid)
-        # 不再单独落 omni 这一路：它是 face 那一路的子集（同一份字节），
-        # mkv 里已经有了（见 `_KEEP_FACE_MJPEG` 的说明）。
         if self._dump_on and _KEEP_FACE_MJPEG:
             self._dump_omni.append((now_ms, jpeg))
         self.stats["video_omni_frames"] += 1
 
-    def _note_face_box_obs(self, ev, fs) -> None:
-        """记录人脸观测的框（按 `obs.t` 精确配对 + 按到达时刻记最新）。"""
-        if not self._vlm_box_draw:
-            return
-        try:
-            t = int(ev.t)
-            valid = bool(ev.valid)
-            box = tuple(float(v) for v in ev.box) if ev.box else None
-            sw = int(fs[0]) if fs else None
-            sh = int(fs[1]) if fs else None
-            self._face_box_obs[t] = (valid, box, sw, sh)
-            if len(self._face_box_obs) > 64:
-                for old in list(self._face_box_obs)[:-64]:
-                    self._face_box_obs.pop(old, None)
-            self._latest_box_obs = (time.monotonic(), valid, box, sw, sh)
-        except Exception:  # noqa: BLE001 —— 缓存失败不影响人脸主路径
-            logger.debug("记录人脸框观测失败", exc_info=True)
+    def _vlm_frame_callback(self, kind: str, t_sample: int,
+                            jpeg: bytes) -> Optional[int]:
+        """VlmRunner 定稿帧回调：vlm_debug 回传 / omni dump / 计数。"""
+        t_ms = int(t_sample) * 1000 // SR
+        if kind == "omni":
+            self.stats["video_omni_frames"] = (
+                self.stats.get("video_omni_frames", 0) + 1)
+            if self._dump_on and _KEEP_FACE_MJPEG:
+                self._dump_omni.append((t_ms, jpeg))
+        return self._emit_vlm_frame_debug(t_ms, jpeg, kind)
 
-    def _box_debug_log(self, frame_t: int, outcome: str, waited_ms: float,
-                       detail: str = "") -> None:
-        """画框对齐的调试日志（复用 `ORCH_STATE_FEED_DEBUG`；关着零开销）。"""
-        if not self._state_feed_debug:
-            return
-        logger.info("[%s] [VLM画框] t=%dms %s 等%.0fms%s",
-                    self.session_id, frame_t * 1000 // SR, outcome,
-                    waited_ms, (" " + detail) if detail else "")
-
-    async def _select_vlm_face_box(self, frame_t: int):
-        """选这一帧要画的框。返回 `(valid, box, src_w, src_h)` 或 None。
-
-        A：按 `obs.t == frame_t` 轮询（总超时 `_vlm_box_timeout_ms`）；
-        B：A 超时 / 关闭等待 ⇒ 取最新观测（到达时刻在 hold 窗口内且有效）。
-        A 命中 `valid=False` 返回该无效观测（调用方不画，且不退回 B）。
-        """
-        t0 = time.monotonic()
-        if self._vlm_box_wait:
-            rounds = max(1, self._vlm_box_poll_rounds)
-            per_round = max(0.0, (self._vlm_box_timeout_ms / 1000.0)
-                            / rounds)
-            for i in range(rounds):
-                obs = self._face_box_obs.get(frame_t)
-                if obs is not None:
-                    self._last_box_wait_ms = (time.monotonic() - t0) * 1000
-                    self._box_debug_log(
-                        frame_t, "A精确命中", (time.monotonic() - t0) * 1000,
-                        f"第{i + 1}/{rounds}轮 valid={obs[0]}")
-                    return obs
-                if per_round > 0:
-                    await asyncio.sleep(per_round)
-        waited_ms = (time.monotonic() - t0) * 1000
-        self._last_box_wait_ms = waited_ms
-        latest = self._latest_box_obs
-        if latest is None:
-            self._box_debug_log(frame_t, "无任何观测→发原帧", waited_ms)
-            return None
-        arrived, valid, box, sw, sh = latest
-        age_ms = (time.monotonic() - arrived) * 1000
-        if age_ms > self._vlm_box_hold_ms:
-            self._box_debug_log(frame_t, "B hold过期→发原帧", waited_ms,
-                                f"obs龄={age_ms:.0f}ms")
-            return None
-        if not valid or not box or not sw or not sh:
-            self._box_debug_log(frame_t, "B观测无效→发原帧", waited_ms,
-                                f"valid={valid}")
-            return None
-        self._box_debug_log(
-            frame_t, "B兜底命中" if self._vlm_box_wait else "B直取(WAIT=0)",
-            waited_ms, f"obs龄={age_ms:.0f}ms")
-        return (True, box, sw, sh)
-
-    def _schedule_vlm_feed(self, jpeg: bytes, frame_t: int, need_state: bool,
-                           need_omni: bool, frame_ms: int,
-                           *, count_omni_stat: bool = True) -> None:
-        task = asyncio.create_task(self._feed_vlm_with_box(
-            jpeg, frame_t, need_state, need_omni, frame_ms,
-            count_omni_stat=count_omni_stat))
-        self._vlm_box_tasks.add(task)
-        task.add_done_callback(self._vlm_box_tasks.discard)
-
-    async def _feed_vlm_with_box(self, jpeg: bytes, frame_t: int,
-                                 need_state: bool, need_omni: bool,
-                                 frame_ms: int, *,
-                                 count_omni_stat: bool = True) -> None:
-        """等 face 观测 → 分叉绘制 → 交 state/Omni 路径。
-
-        state 帧：九宫格参考线必画（不受 ``ORCH_VLM_BOX_DRAW`` 门控），
-        有框时再叠红框；omni 帧：维持现状（只有框，无网格）。
-        """
-        drawn = jpeg
-        state_drawn = jpeg
-        box = None
-        wh = None
-        try:
-            obs = await self._select_vlm_face_box(frame_t)
-            if obs is not None and obs[0] and obs[1] and obs[2] and obs[3]:
-                box, wh = obs[1], (obs[2], obs[3])
-                try:
-                    from . import vlm_box
-                    loop = asyncio.get_running_loop()
-                    drawn = await loop.run_in_executor(
-                        None, vlm_box.draw_face_box, jpeg, box, wh)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("[%s] VLM 画框失败，发原帧: %s",
-                                   self.session_id, exc)
-                    drawn = jpeg
-            if self.closed:
-                return
-            runner = self.vlm_runner
-            legacy = self.omni
-            if need_state:
-                try:
-                    from . import vlm_box
-                    loop = asyncio.get_running_loop()
-                    state_drawn = await loop.run_in_executor(
-                        None, vlm_box.draw_state_frame, jpeg, box, wh)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("[%s] VLM 九宫格绘制失败，发原帧: %s",
-                                   self.session_id, exc)
-                    state_drawn = jpeg
-                fid = self._emit_vlm_frame_debug(frame_ms, state_drawn,
-                                                 "state")
-                if runner is not None and getattr(
-                        runner, "state_client", None) is not None:
-                    runner.offer_state_frame(state_drawn, frame_t,
-                                             frame_id=fid)
-                elif legacy is not None and self._state_client is not None:
-                    legacy.offer_state_frame(state_drawn)
-                    if fid is not None:
-                        note = getattr(legacy, "note_state_frame_id", None)
-                        if callable(note):
-                            note(fid)
-            if need_omni:
-                fid = self._emit_vlm_frame_debug(frame_ms, drawn, "omni")
-                if runner is not None and getattr(
-                        runner, "omni", None) is not None:
-                    runner.offer_omni_frame(drawn, frame_t, frame_id=fid)
-                elif legacy is not None:
-                    legacy.offer_frame(drawn)
-                    if fid is not None:
-                        note = getattr(legacy, "note_pending_frame_id", None)
-                        if callable(note):
-                            note(fid)
-                if self._dump_on and _KEEP_FACE_MJPEG:
-                    self._dump_omni.append((frame_ms, drawn))
-                if count_omni_stat:
-                    self.stats["video_omni_frames"] += 1
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[%s] VLM 送帧任务异常: %s", self.session_id, exc)
+    def _offer_external_omni_frame(self, jpeg: bytes, t_sample: int) -> None:
+        """对话用 OmniClient（非描述模式）也吃同一条 2fps 画框帧。"""
+        if self.omni is not None:
+            self.omni.offer_frame(jpeg)
 
     def _emit_vlm_frame_debug(self, t_ms: int, jpeg: bytes,
                               kind: str) -> Optional[int]:
@@ -3103,10 +2876,6 @@ class OrchestratorSession:
             if not task.done():
                 task.cancel()
         self._state_tasks.clear()
-        for task in list(self._vlm_box_tasks):
-            if not task.done():
-                task.cancel()
-        self._vlm_box_tasks.clear()
         if self._state_client is not None:
             try:
                 asyncio.get_running_loop().create_task(self._state_client.aclose())
@@ -3212,7 +2981,6 @@ class OrchestratorSession:
                 # 映射到视频显示区。写死分辨率会导致框错位（实测踩过）。
                 fs = getattr(self.face_worker.provider, "_frame_size", None) \
                     if self.face_worker else None
-                self._note_face_box_obs(ev, fs)
                 # 主说话人 key：robot-multi-v2 的 primary_track_id 优先，
                 # 退化用 track_id。identity 只在 state 刷新帧上出现，未刷新
                 # 的帧沿用上一条 —— 但换 track 时必须清掉（不能把 A 的 uid
@@ -3259,6 +3027,8 @@ class OrchestratorSession:
                         primary_track_id=ev.primary_track_id,
                         faces=ev.faces, identity_state=ev.identity_state,
                         state=ev.state, state_seq=int(ev.state_seq or -1),
+                        frame_size=((int(fs[0]), int(fs[1]))
+                                    if fs and len(fs) >= 2 else None),
                     )
                     em = self.state_mgr.feed(mobs)
                     self._execute_state_emission(em)

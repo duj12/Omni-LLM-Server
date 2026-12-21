@@ -401,6 +401,10 @@ class Settings:
     #: B 兜底的「最新观测」保持窗口（毫秒），对齐 replay `--face-hold-ms`。
     omni_vlm_box_hold_ms: int = field(default_factory=lambda: int(
         os.environ.get("ORCH_VLM_BOX_HOLD_MS", "400")))
+    #: 送给 Qwen3-Omni 主流的帧率（fps）。默认 2.0，与 state head 同口径
+    #: 从 25fps 人脸流按会话采样时刻抽帧。
+    omni_vlm_fps: float = field(default_factory=lambda: float(
+        os.environ.get("ORCH_VLM_FPS", "2.0")))
 
     # 人脸（阶段 4）—— 实现走 board-face-and-cloud-infer/G1 的官方 g1face 包
     #
