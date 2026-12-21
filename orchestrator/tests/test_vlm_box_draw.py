@@ -95,27 +95,37 @@ def _mk(draw=True, wait=True, timeout_ms=50, rounds=5, hold_ms=400,
 
 
 class _Draw:
-    """替身：把 draw_face_box 换成可观测的标记，避免依赖 Pillow。"""
+    """替身：把 draw_face_box / draw_state_frame 换成可观测的标记，避免依赖 Pillow。"""
 
     def __init__(self) -> None:
         self.calls: list = []
+        self.grid_calls: list = []
         self._orig = None
+        self._orig_grid = None
 
     def __enter__(self):
         import orchestrator.vlm_box as vb
         self._orig = vb.draw_face_box
+        self._orig_grid = vb.draw_state_frame
         orig_calls = self.calls
+        orig_grid_calls = self.grid_calls
 
         def fake(jpeg, box, src_wh):
             orig_calls.append((jpeg, box, src_wh))
             return b"DRAWN:" + jpeg
 
+        def fake_grid(jpeg, box, src_wh):
+            orig_grid_calls.append((jpeg, box, src_wh))
+            return b"GRID:" + jpeg
+
         vb.draw_face_box = fake
+        vb.draw_state_frame = fake_grid
         return self
 
     def __exit__(self, *exc):
         import orchestrator.vlm_box as vb
         vb.draw_face_box = self._orig
+        vb.draw_state_frame = self._orig_grid
 
 
 async def _drain(sess) -> None:
@@ -128,18 +138,22 @@ async def _drain(sess) -> None:
 
 
 async def test_draw_off_keeps_sync_path() -> None:
-    print("\n[1] draw=0 ⇒ 保持原有同步路径")
+    print("\n[1] draw=0 ⇒ omni 保持原有同步路径；state 后台画九宫格")
     sess = _mk(draw=False)
-    sess._maybe_feed_omni(b"jpeg-1", 1000)
-    check(sess.omni.frames == [b"jpeg-1"], "omni 同步收到原始字节")
-    check(sess.omni.state_frames == [b"jpeg-1"], "state 同步收到原始字节")
-    check(not sess._vlm_box_tasks, "没有后台任务")
+    with _Draw() as d:
+        sess._maybe_feed_omni(b"jpeg-1", 1000)
+        check(sess.omni.frames == [b"jpeg-1"], "omni 同步收到原始字节")
+        await _drain(sess)
+    check(d.grid_calls == [(b"jpeg-1", None, None)],
+          "state 帧无框仍走九宫格绘制（不受 BOX_DRAW 门控）")
+    check(sess.omni.state_frames == [b"GRID:jpeg-1"],
+          "state 后台收到九宫格帧")
     check(not sess._dump_omni or sess._dump_omni[-1][1] == b"jpeg-1",
           "dump 是原始字节")
 
 
 async def test_a_exact_hit_draws_once() -> None:
-    print("\n[2] A 精确命中 ⇒ 同一帧双闸只画一次、复用同一份字节")
+    print("\n[2] A 精确命中 ⇒ 同一帧双闸各自画一次（omni 只框 / state 网格+框）")
     sess = _mk()
     sess._note_face_box_obs(FakeObs(t=16000, box=(1, 2, 30, 40)), (1280, 720))
     with _Draw() as d:
@@ -148,10 +162,9 @@ async def test_a_exact_hit_draws_once() -> None:
     check(d.calls == [(b"orig", (1.0, 2.0, 30.0, 40.0), (1280, 720))],
           f"只画一次且参数正确（实际 {d.calls}）")
     check(sess.omni.frames == [b"DRAWN:orig"], "omni 收到画框副本")
-    check(sess.omni.state_frames == [b"DRAWN:orig"], "state 收到画框副本")
-    check(sess.omni.frames and sess.omni.state_frames
-          and sess.omni.frames[0] is sess.omni.state_frames[0],
-          "两路复用同一份 bytes 对象")
+    check(sess.omni.state_frames == [b"GRID:orig"], "state 收到网格+画框副本")
+    check(d.grid_calls == [(b"orig", (1.0, 2.0, 30.0, 40.0), (1280, 720))],
+          f"state 帧带同一框画网格（实际 {d.grid_calls}）")
 
 
 async def test_a_hit_during_wait() -> None:
@@ -178,7 +191,8 @@ async def test_a_invalid_does_not_fall_back_to_b() -> None:
         await _drain(sess)
     check(d.calls == [], "没有画框")
     check(sess.omni.frames == [b"orig"], "omni 收到原始字节")
-    check(sess.omni.state_frames == [b"orig"], "state 收到原始字节")
+    check(sess.omni.state_frames == [b"GRID:orig"],
+          "state 无框但九宫格仍画（不受 valid 门控）")
 
 
 async def test_timeout_falls_back_to_latest() -> None:
@@ -233,8 +247,8 @@ async def test_different_frames_draw_separately() -> None:
         sess._maybe_feed_omni(b"f2000", 2000)   # 双闸
         await _drain(sess)
     check(len(d.calls) == 3, f"三帧各画一次（实际 {len(d.calls)}）")
-    check(sess.omni.state_frames == [b"DRAWN:f1000", b"DRAWN:f1500",
-                                     b"DRAWN:f2000"],
+    check(sess.omni.state_frames == [b"GRID:f1000", b"GRID:f1500",
+                                     b"GRID:f2000"],
           f"state 收到三帧（实际 {sess.omni.state_frames}）")
     check(sess.omni.frames == [b"DRAWN:f1000", b"DRAWN:f2000"],
           f"omni 只收到 1s 档两帧（实际 {sess.omni.frames}）")
@@ -274,16 +288,19 @@ async def test_draw_failure_falls_back_to_original() -> None:
     sess._note_face_box_obs(FakeObs(t=16000), (1280, 720))
     import orchestrator.vlm_box as vb
     orig = vb.draw_face_box
+    orig_grid = vb.draw_state_frame
 
     def boom(jpeg, box, src_wh):
         raise RuntimeError("boom")
 
     vb.draw_face_box = boom
+    vb.draw_state_frame = boom
     try:
         sess._maybe_feed_omni(b"orig", 1000)
         await _drain(sess)
     finally:
         vb.draw_face_box = orig
+        vb.draw_state_frame = orig_grid
     check(sess.omni.frames == [b"orig"], "omni 收到原始字节")
     check(sess.omni.state_frames == [b"orig"], "state 收到原始字节")
 
@@ -299,8 +316,8 @@ async def test_replay_path_on_video_omni() -> None:
                        (1280, 720))],
           f"画了一次（实际 {d.calls}）")
     check(sess.omni.frames == [b"DRAWN:orig-omni"], "omni 收到画框副本")
-    check(sess.omni.state_frames == [b"DRAWN:orig-omni"],
-          "state 收到画框副本")
+    check(sess.omni.state_frames == [b"GRID:orig-omni"],
+          "state 收到网格+画框副本")
 
 
 def test_vlm_box_module() -> None:
@@ -332,6 +349,37 @@ def test_vlm_box_module() -> None:
           f"框位置画在 (10,10) 附近，颜色偏红（实际 {px}）")
     center = out_img.getpixel((100, 50))
     check(center[0] < 40, f"框内区域未被涂满（实际 {center}）")
+
+
+def test_vlm_grid_module() -> None:
+    print("\n[12b] vlm_box.draw_state_frame：九宫格先画、框叠其上")
+    from orchestrator.vlm_box import draw_state_frame
+    # 无框 ⇒ 也画九宫格
+    check(draw_state_frame(b"raw", None, None) == b"raw",
+          "非 JPEG 解码失败退回原字节")
+    try:
+        from PIL import Image
+        import io
+    except ImportError:
+        print("  [SKIP] 无 Pillow，跳过真实九宫格验证")
+        return
+    img = Image.new("RGB", (200, 100), (255, 255, 255))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=95)
+    jpeg = buf.getvalue()
+    out = draw_state_frame(jpeg, None, None)
+    check(out != jpeg, "无框也返回重新编码的字节（九宫格必画）")
+    out_img = Image.open(io.BytesIO(out)).convert("RGB")
+    px = out_img.getpixel((67, 50))   # w/3 ≈ 67，竖线应在附近
+    check(px[0] < 200 and max(px) - min(px) < 40,
+          f"竖线在 w/3 处、半透明黑呈灰色（实际 {px}）")
+    mid = out_img.getpixel((10, 90))
+    check(mid[0] > 220, f"远离网格线的区域保持底色（实际 {mid}）")
+    out2 = draw_state_frame(jpeg, (10, 10, 50, 50), (200, 100))
+    out2_img = Image.open(io.BytesIO(out2)).convert("RGB")
+    px2 = out2_img.getpixel((10, 10))
+    check(px2[0] > 150 and px2[1] < 80 and px2[2] < 80,
+          f"框画在网格之上、位置正确（实际 {px2}）")
 
 
 def test_state_client_box_flag() -> None:

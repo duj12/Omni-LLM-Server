@@ -285,8 +285,11 @@ def build_questions(stage: str = "turn", tier2: bool = False,
         q["env.lighting"] = _choice("画面整体光照情况如何？", LIGHTING)
 
     # ---- 7. POSITION -------------------------------------------------- #
+    # 编排侧已在送 state head 的帧上画了 3×3 九宫格参考线（不受
+    # ``ORCH_VLM_BOX_DRAW`` 门控），题面只需让模型按人物覆盖的格子判断。
     q["pos.region"] = _choice(
-        f"{subject}位于画面的哪个区域（把画面按 3×3 九宫格划分）？{hint}",
+        f"{subject}位于画面的哪个区域（画面已画有 3×3 九宫格参考线，"
+        f"按主要覆盖的格子判断）？{hint}",
         POSITION_REGION)
 
     # ---- 8. 白名单裁剪（`STATE_SLOTS`）--------------------------------- #

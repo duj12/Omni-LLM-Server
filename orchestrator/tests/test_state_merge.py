@@ -219,6 +219,9 @@ def _mk_pub(state_enabled: bool = True, conf: bool = True,
     d._vlm = ""
     d._vlm_state = {}
     d._vlm_text = ""
+    # vlm_debug 回调（`_on_state` → `_emit_vlm_state/desc` 会读）
+    d._on_vlm_state = None
+    d._on_vlm_desc = None
     d._state_e2 = {}
     d._state_at = 0.0
     d._state_stage = ""

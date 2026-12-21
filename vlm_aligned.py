@@ -285,10 +285,18 @@ class AlignedVlmRenderer:
         if unpaired:
             print(f"  ⚠️ {len(unpaired)} 条 state/desc 未配对（缺 source_* 或"
                   "源帧 id 不在 vlm.frame 中），不参与叠加")
+        kind_counts: Dict[str, int] = {}
+        for r in rows:
+            lbl = frame_kind_label(r)
+            kind_counts[lbl] = kind_counts.get(lbl, 0) + 1
         total_s = None
         if self.audio_duration_s and self.audio_duration_s > 0:
             total_s = float(self.audio_duration_s)
         rows = resample_to_grid(rows, self.fps, total_s)
+        shown_counts: Dict[str, int] = {}
+        for r in rows:
+            lbl = frame_kind_label(r)
+            shown_counts[lbl] = shown_counts.get(lbl, 0) + 1
         duration_s = len(rows) / self.fps
         mux = bool(self.out_path and self.video_path
                    and should_mux_audio(duration_s, self.audio_duration_s,
@@ -326,6 +334,7 @@ class AlignedVlmRenderer:
                         desc_msg=row.get("desc"),
                         jev_empty="JEV: (尚无对应结果)",
                         desc_empty="DESC: (尚无对应结果)",
+                        fps_label=f"fps: {self.fps:g}",
                         kind_label=frame_kind_label(row))
                 h, w = img.shape[:2]
                 if self.out_path and proc is None:
@@ -378,4 +387,6 @@ class AlignedVlmRenderer:
             "unpaired": len(unpaired),
             "muxed": bool(mux and written > 0),
             "out_path": self.out_path,
+            "kind_counts": kind_counts,
+            "shown_counts": shown_counts,
         }

@@ -1522,8 +1522,17 @@ class OrchestratorSession:
                 self.omni.note_pending_frame_id(fid)
         # replay 只有这一路：state 帧历史的旁路供帧也要接上
         # （replay 按自身 `--omni-fps` 发帧，须与 ORCH_STATE_FPS 配对，
-        # 见 docs/jev-state-changes-2026-12-15.md §5）
-        self._feed_state_frame(jpeg, now_ms)
+        # 见 docs/jev-state-changes-2026-12-15.md §5）。
+        # 九宫格不受 BOX_DRAW 门控 → state 帧也走后台绘制（draw=0 时无
+        # 框观测，只画网格）。
+        if self._state_client is not None and self.omni is not None:
+            if now_ms - self._last_state_ms >= self._state_feed_ms:
+                prev_ms = self._last_state_ms
+                self._last_state_ms = now_ms
+                self._log_state_feed(now_ms, prev_ms)
+                self._schedule_vlm_feed(jpeg, now_ms * SR // 1000,
+                                        need_state=True, need_omni=False,
+                                        frame_ms=now_ms)
 
     #: Omni 抽帧间隔（毫秒）—— 与旧前端 `frameCounter === 0`（10 块 = 1s）同义
     OMNI_INTERVAL_MS = 1000
@@ -1540,25 +1549,6 @@ class OrchestratorSession:
         logger.info("[%s] [state供帧] 节拍轮到 t=%dms Δ=%dms 历史=%d帧 fps=%.1f",
                     self.session_id, frame_ms, frame_ms - prev_ms,
                     len(hist) if hist is not None else 0, self._state_fps)
-
-    def _feed_state_frame(self, jpeg: bytes, now_ms: int) -> None:
-        """state head 的旁路供帧：按 1000/fps 间隔直接进帧历史。
-
-        与 Omni 主流的 1s 节拍互不干扰：这条路径**不进 Omni KV**（fps=2 时
-        一半的帧 Omni 没见过，可比性以 1s 档帧为交集）。state head 关闭时
-        直接返回 —— 帧历史没有别的读者，关着就不该有开销。
-        """
-        if self._state_client is None or self.omni is None:
-            return
-        if now_ms - self._last_state_ms < self._state_feed_ms:
-            return
-        prev_ms = self._last_state_ms
-        self._last_state_ms = now_ms
-        self.omni.offer_state_frame(jpeg)
-        self._log_state_feed(now_ms, prev_ms)
-        fid = self._emit_vlm_frame_debug(now_ms, jpeg, "state")
-        if fid is not None:
-            self.omni.note_state_frame_id(fid)
 
     def _maybe_feed_omni(self, jpeg: bytes, now_ms: int) -> None:
         """按 1s 边界把**同一份字节**转给 OmniLLM。
@@ -1588,8 +1578,16 @@ class OrchestratorSession:
                 jpeg, now_ms * SR // 1000, need_state, need_omni, now_ms)
             return
         # 500ms/fps 档旁路（state 帧历史）**必须**排在 1s 闸的 early-return
-        # 之前，否则 1s 边界之间的帧进不了历史
-        self._feed_state_frame(jpeg, now_ms)
+        # 之前，否则 1s 边界之间的帧进不了历史。九宫格不受 BOX_DRAW 门控
+        # → state 帧走后台绘制（draw=0 时无框观测，只画网格）。
+        if self._state_client is not None and self.omni is not None:
+            if now_ms - self._last_state_ms >= self._state_feed_ms:
+                prev_ms = self._last_state_ms
+                self._last_state_ms = now_ms
+                self._log_state_feed(now_ms, prev_ms)
+                self._schedule_vlm_feed(jpeg, now_ms * SR // 1000,
+                                        need_state=True, need_omni=False,
+                                        frame_ms=now_ms)
         if now_ms - self._last_omni_ms < self.OMNI_INTERVAL_MS:
             return
         self._last_omni_ms = now_ms
@@ -1686,17 +1684,24 @@ class OrchestratorSession:
                                  need_state: bool, need_omni: bool,
                                  frame_ms: int, *,
                                  count_omni_stat: bool = True) -> None:
-        """等 face 观测 →（有框时）在副本上画框 → 交 state/Omni 路径。"""
+        """等 face 观测 → 分叉绘制 → 交 state/Omni 路径。
+
+        state 帧：九宫格参考线必画（不受 ``ORCH_VLM_BOX_DRAW`` 门控），
+        有框时再叠红框；omni 帧：维持现状（只有框，无网格）。
+        """
         drawn = jpeg
+        state_drawn = jpeg
+        box = None
+        wh = None
         try:
             obs = await self._select_vlm_face_box(frame_t)
             if obs is not None and obs[0] and obs[1] and obs[2] and obs[3]:
+                box, wh = obs[1], (obs[2], obs[3])
                 try:
                     from . import vlm_box
                     loop = asyncio.get_running_loop()
                     drawn = await loop.run_in_executor(
-                        None, vlm_box.draw_face_box, jpeg, obs[1],
-                        (obs[2], obs[3]))
+                        None, vlm_box.draw_face_box, jpeg, box, wh)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001
@@ -1706,8 +1711,20 @@ class OrchestratorSession:
             if self.closed or self.omni is None:
                 return
             if need_state:
-                self.omni.offer_state_frame(drawn)
-                fid = self._emit_vlm_frame_debug(frame_ms, drawn, "state")
+                try:
+                    from . import vlm_box
+                    loop = asyncio.get_running_loop()
+                    state_drawn = await loop.run_in_executor(
+                        None, vlm_box.draw_state_frame, jpeg, box, wh)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("[%s] VLM 九宫格绘制失败，发原帧: %s",
+                                   self.session_id, exc)
+                    state_drawn = jpeg
+                self.omni.offer_state_frame(state_drawn)
+                fid = self._emit_vlm_frame_debug(frame_ms, state_drawn,
+                                                 "state")
                 if fid is not None:
                     self.omni.note_state_frame_id(fid)
             if need_omni:
@@ -2628,8 +2645,8 @@ class OrchestratorSession:
           只兜住"帧访问器是测试替身"这类 AttributeError；
         * **不阻塞任何东西** —— 由 `_do_describe` 起成独立 task；
         * **拿到的是帧历史的帧** —— fps=2 时一半的帧 Omni 没见过（旁路
-          供帧，见 `_feed_state_frame`）；两条链结论的可比性以 1s 档帧为
-          交集（见 `OmniClient._frame_history` 的说明）。
+          供帧，见 `_maybe_feed_omni` 的 state 闸）；两条链结论的可比性以
+          1s 档帧为交集（见 `OmniClient._frame_history` 的说明）。
         """
         from .downstream.interface import OmniState
 

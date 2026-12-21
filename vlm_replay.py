@@ -52,7 +52,7 @@ DEFAULT_HOST = rep.DEFAULT_HOST
 DEFAULT_VIDEO = rep.DEFAULT_VIDEO
 #: `--save-video` 的缺省输出（固定文件名，跑一次覆盖一次；要留哪一次的
 #: 结果就显式给路径）。传空串（``--save-video ""``）关闭录像。
-DEFAULT_SAVE_VIDEO = "vlm_out_M29.mp4"
+DEFAULT_SAVE_VIDEO = "vlm_out.mp4"
 #: 缺省播放模式：face = 按人脸服务 fps 播放原视频并叠框
 DEFAULT_MODE = "vlm"  # "face" or "vlm"
 #: `--mode vlm` 的播放/录像帧率（jev fps = 2）
@@ -262,7 +262,7 @@ class VlmInfoBar:
                 state_msg=_FROM_CLIENT, desc_msg=_FROM_CLIENT,
                 jev_empty: str = "JEV: (等待 vlm.state)",
                 desc_empty: str = "DESC: (等待 vlm.desc)",
-                kind_label: str = "") -> np.ndarray:
+                fps_label: str = "", kind_label: str = "") -> np.ndarray:
         thr, w = frame.shape[:2]
         bar_h = self.bar_h
         out = np.zeros((thr + bar_h, w, 3), dtype=np.uint8)
@@ -271,7 +271,10 @@ class VlmInfoBar:
         if cv2 is None or not self.overlay.ok:
             return out
         pad, lh = self.pad, self.lh
-        half = max(40, int(w * 0.48) - pad)
+        # 左（JEV state）加宽到 64%，右（Omni 描述）相应缩到 32%，
+        # 避免 ATTENTION/BEHAVIOR 这种长字段被折成半截。
+        left_w = max(40, int(w * 0.64) - pad)
+        right_w = max(40, int(w * 0.32) - pad)
         if state_msg is _FROM_CLIENT or desc_msg is _FROM_CLIENT:
             client = self._client()
             if state_msg is _FROM_CLIENT:
@@ -283,7 +286,7 @@ class VlmInfoBar:
 
         lines = []
         for raw in self._jev_lines(state_msg, jev_empty):
-            lines.extend(self._wrap(raw, half))
+            lines.extend(self._wrap(raw, left_w))
         for i, line in enumerate(lines[:self.max_lines]):
             y = thr + pad + (i + 1) * lh - int(lh * 0.2)
             self.state_overlay._text(out, self._safe(line), (pad, y),
@@ -291,7 +294,7 @@ class VlmInfoBar:
 
         dlines = []
         for raw in self._desc_lines(desc_msg, desc_empty):
-            dlines.extend(self._wrap(raw, half))
+            dlines.extend(self._wrap(raw, right_w))
         dlines = dlines[:self.max_lines]
         for i, line in enumerate(dlines):
             safe = self._safe(line)
@@ -299,10 +302,13 @@ class VlmInfoBar:
             y = thr + pad + (i + 1) * lh - int(lh * 0.2)
             self.overlay._text(out, safe, (x, y),
                                rep.FaceOverlay._BGR_TXT_WAKE)
-        if kind_label:
-            safe = self._safe(kind_label)
+        # 右上角两行角标：第一行渲染 fps，第二行帧归属（state/omni/shared）
+        for k, label in enumerate((fps_label, kind_label)):
+            if not label:
+                continue
+            safe = self._safe(label)
             x = max(pad, w - pad - self._line_w(safe))
-            self.overlay._text(out, safe, (x, pad + lh),
+            self.overlay._text(out, safe, (x, pad + (k + 1) * lh),
                                rep.FaceOverlay._BGR_TXT_WAKE)
         return out
 
@@ -445,7 +451,7 @@ class VlmFrameWindow:
         if img is None:
             return
         if self.info_bar is not None:
-            img = self.info_bar.compose(img, kind_label=f"frame: {self.kind}")
+            img = self.info_bar.compose(img)
         h, w = img.shape[:2]
         self.size = (w, h)
         self._ensure_writer(w, h)
@@ -557,6 +563,12 @@ def _render_aligned(args, client: "VlmReplayClient",
              if res.get("dropped") else "")
     print(f"  对齐渲染 {res['frames']} 帧（{res['duration_s']:.1f}s）" + dst
           + extra + ("；已 mux 原音频" if res.get("muxed") else ""))
+    for key, name in (("kind_counts", "时间轴"), ("shown_counts", "画面  ")):
+        counts = res.get(key)
+        if counts:
+            detail = "，".join(f"{k or '(unknown)'}={v}"
+                              for k, v in sorted(counts.items()))
+            print(f"  帧来源（{name}）：{detail}")
 
 
 async def main_async(args) -> int:

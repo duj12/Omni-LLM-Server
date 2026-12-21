@@ -125,7 +125,7 @@ DEFAULT_VIDEO = "test_data/video/09_1026.mkv"
 DEFAULT_SAVE_VIDEO = "replay_out.mp4"
 
 DEFAULT_FACE_FPS = 25.0         # = web 的 VIDEO_TICK_MS=40（1000/40）
-DEFAULT_OMNI_FPS = 2.0          # = ORCH_STATE_FPS 缺省 2.0（0.5s 帧距）
+DEFAULT_OMNI_FPS = 1.0          # 真机 Omni 视觉 1s 一帧（OMNI_INTERVAL_MS=1000）；进 KV 1fps 封顶
 FACE_MAX_W, FACE_MAX_H = 1280, 720      # = web 的 grab(1280, 720, 0.9)
 OMNI_MAX_W, OMNI_MAX_H = 1280, 720      # Omni 复用同一份字节
 #: 人脸抽帧尺寸可被 ``--face-size`` 覆盖（形如 ``640x480``）。
