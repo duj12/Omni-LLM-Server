@@ -173,11 +173,11 @@ export ORCH_AEC_DEFAULT_DELAY_MS="${ORCH_AEC_DEFAULT_DELAY_MS:-250}"
 # ASR 新语音感知（语种/情绪/事件/噪声/交叠/SNR）总开关。
 # 0 = 服务端不跑感知推理，state 回到原来的 5 个基础字段（省算力）。
 export ORCH_ASR_PERCEPTION="${ORCH_ASR_PERCEPTION:-1}"
-# ASR 分句：VAD 段尾静音收到 300ms、TurnSense「没说完」等待收到 400ms
+# ASR 分句：VAD 段尾静音收到 400ms、TurnSense「没说完」等待收到 400ms
 # （代码默认 600/1000）。两者都是**每连接参数**，服务端按会话生效：
-#   vad_tail_sil=300      —— 更早判定一段结束（final 提前 ~300ms）；
+#   vad_tail_sil=400      —— 延长静音容忍，避免短停顿被提前断句；
 #   turnsense_wait=400    —— incomplete 的 pending 段等 400ms 就放出。
-export ORCH_ASR_VAD_TAIL_SIL="${ORCH_ASR_VAD_TAIL_SIL:-300}"
+export ORCH_ASR_VAD_TAIL_SIL="${ORCH_ASR_VAD_TAIL_SIL:-400}"
 export ORCH_ASR_TURNSENSE_WAIT_MS="${ORCH_ASR_TURNSENSE_WAIT_MS:-400}"
 # snr_db / 突发噪声改由 AEC 服务在原始近端上算（off / shadow / apply，
 # 见 config.aec_perception）。大屏链路同样受益，但保留 shadow 灰度。
