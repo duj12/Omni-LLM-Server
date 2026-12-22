@@ -5,12 +5,15 @@
 # One container runs:
 #   - llama.cpp-omni llama-omni-server on 127.0.0.1:${BACKEND_PORT:-22500}
 #   - worker.py on 0.0.0.0:${WORKER_PORT:-22400}, forwarding to the local backend
+#   - optional state head on :22520 with a local Flide engine
 #
 # Model weights can be bundled by build-image.sh or mounted at runtime.
 
 ARG CUDA_VERSION=12.8.1
 ARG UBUNTU_VERSION=22.04
 ARG BUNDLE_MODELS=0
+ARG BUNDLE_STATE=0
+ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
 
 FROM harbor.xmov.ai/xmov/cuda:${CUDA_VERSION}-devel-ubuntu${UBUNTU_VERSION} AS cpp-build
 
@@ -62,6 +65,42 @@ RUN cmake -S . -B build -G Ninja \
     && mkdir -p /opt/llama.cpp-omni/bin \
     && cp -a "build/bin/${LLAMA_OMNI_SERVER_BIN}" "build/bin/${LLAMA_QWEN3OMNI_SERVER_BIN}" build/bin/*.so* /opt/llama.cpp-omni/bin/
 
+# Flide has its own Torch stack and may need nvcc to build dependencies.
+FROM harbor.xmov.ai/xmov/cuda:${CUDA_VERSION}-devel-ubuntu${UBUNTU_VERSION} AS state-head-venv
+
+ARG PIP_INDEX_URL
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=0
+RUN --mount=type=cache,target=/root/.cache/pip \
+    find /etc/apt -maxdepth 2 -type f \( -name '*.list' -o -name '*.sources' \) \
+        -exec sed -i -E \
+            -e 's|https?://([[:alnum:].-]+\.)?archive\.ubuntu\.com/ubuntu/?|http://mirrors.aliyun.com/ubuntu/|g' \
+            -e 's|https?://security\.ubuntu\.com/ubuntu/?|http://mirrors.aliyun.com/ubuntu/|g' {} + \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        python3 \
+        python3-pip \
+        python3-venv \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m venv /opt/state-head-venv
+
+WORKDIR /src
+# 两份 requirements 分开装：服务依赖先装（命中缓存概率高），推理引擎后装。
+COPY state_head/requirements.txt ./requirements-service.txt
+COPY state_head/requirements-flide.txt ./requirements-flide.txt
+
+RUN --mount=type=cache,target=/root/.cache/pip \
+    /opt/state-head-venv/bin/pip install --index-url "${PIP_INDEX_URL}" \
+        -r requirements-service.txt \
+    && /opt/state-head-venv/bin/pip install --index-url "${PIP_INDEX_URL}" \
+        -r requirements-flide.txt \
+    && /opt/state-head-venv/bin/python -c "import torch, flide; \
+print('torch', torch.__version__, 'cuda', torch.version.cuda, \
+      'flide', getattr(flide, '__version__', '?'))"
+
 FROM harbor.xmov.ai/xmov/cuda:${CUDA_VERSION}-runtime-ubuntu${UBUNTU_VERSION} AS runtime-base
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -110,25 +149,34 @@ FROM runtime-base AS runtime-models-1
 # 放在代码和 C++ 产物之前，代码变化不会使约 20 GB 的模型层失效。
 COPY .bundle-checkpoints/checkpoints/ /app/checkpoints/
 
-FROM runtime-models-${BUNDLE_MODELS} AS worker
+FROM runtime-models-${BUNDLE_MODELS} AS runtime-state-0
+
+FROM runtime-state-0 AS runtime-state-1
+ARG STATE_MODEL_DIR=onejev-1.6-0.8b
+COPY .bundle-state/checkpoints/ /app/checkpoints/
+RUN test -s "/app/checkpoints/${STATE_MODEL_DIR}/model.safetensors"
+
+FROM runtime-state-${BUNDLE_STATE} AS worker
+ARG STATE_MODEL_DIR=onejev-1.6-0.8b
+ENV STATE_MODEL_DIR=${STATE_MODEL_DIR}
+COPY --from=state-head-venv /opt/state-head-venv /opt/state-head-venv
 COPY --from=cpp-build /opt/llama.cpp-omni /opt/llama.cpp-omni
 # 仅拷 worker 的运行依赖，不带入 gateway、模型暂存目录或 C++ 源码。
 COPY worker.py worker_state.py config.py ./
 COPY runtime/ ./runtime/
 COPY vad/ ./vad/
 COPY assets/ ./assets/
-COPY docker/entrypoint-cpp-worker-backend.sh ./docker/entrypoint-cpp-worker-backend.sh
+COPY state_head/ ./state_head/
+COPY docker/entrypoint-cpp-worker-backend.sh docker/state-head-supervisor.sh docker/supervise-backend.py ./docker/
 
 # ── supervisor 服务管理 ───────────────────────────────
-# 两个服务（llama server + worker）都由 supervisord 管理，autorestart + 日志落位
-# /app/logs。supervisord.conf 由 entrypoint 按 ACTIVE_MODEL 动态生成（llama 参数
-# 因模型而异），entrypoint 负责判断/校验后 exec supervisord。
+# Worker、llama 和可选的 state-head 进程由同一个 supervisord 管理。
 
 RUN chmod +x docker/entrypoint-cpp-worker-backend.sh \
     && mkdir -p /app/logs /var/log/supervisor
 
 EXPOSE 22500
-EXPOSE 22400
+EXPOSE 22400 22520
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=120s --retries=40 \
     CMD curl -sf "http://127.0.0.1:${WORKER_PORT:-22400}/health" >/dev/null || exit 1

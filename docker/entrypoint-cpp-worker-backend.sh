@@ -12,6 +12,7 @@ GPU_ID="${GPU_ID:-0}"
 READY_TIMEOUT_S="${READY_TIMEOUT_S:-1200}"
 BACKEND_URL="http://127.0.0.1:${BACKEND_PORT}"
 LOG_DIR="${LOG_DIR:-/app/logs}"
+STATE_HEAD_ENABLED="${STATE_HEAD_ENABLED:-0}"
 
 cd /app
 mkdir -p "$LOG_DIR"
@@ -143,18 +144,27 @@ else
 fi
 
 # ============================================================================
-# 生成 supervisord.conf 并 exec supervisord 管理两个服务
+# 生成 supervisord.conf 并 exec supervisord
 #   - llama-server: C++ 推理后端（参数已按 ACTIVE_MODEL 构造）
 #   - worker:       Python 转发（--backend-server-url 指向本容器 llama）
-# supervisor 负责 autorestart + 日志落位 /app/logs；容器 HEALTHCHECK 走 worker /health。
+# 开启 state-head 时，由 supervise-backend.py 按显存分配顺序启动和恢复后端。
 # ============================================================================
+
+LLAMA_AUTOSTART=true
+LLAMA_STARTSECS=1
+LLAMA_STARTRETRIES=5
+if [ "$STATE_HEAD_ENABLED" = "1" ]; then
+    LLAMA_AUTOSTART=false
+    LLAMA_STARTSECS=0
+    LLAMA_STARTRETRIES=0
+fi
 
 # worker 启动前等 backend ready（llama-server 由 supervisor 拉起，可能稍后）
 WAIT_BACKEND_SH="/app/docker/wait-backend.sh"
 cat > "$WAIT_BACKEND_SH" <<EOF
 #!/bin/bash
 for i in \$(seq 1 $((READY_TIMEOUT_S / 2))); do
-    if curl -sf "${BACKEND_URL}/health" >/dev/null 2>&1; then
+    if curl -sf --max-time 2 "${BACKEND_URL}/health" >/dev/null 2>&1; then
         echo "[wait-backend] backend ready after ~\$((i * 2))s"
         exit 0
     fi
@@ -165,7 +175,8 @@ exit 1
 EOF
 chmod +x "$WAIT_BACKEND_SH"
 
-cat > /etc/supervisor/conf.d/supervisord.conf <<EOF
+SUPERVISOR_CONFIG=/etc/supervisor/conf.d/supervisord.conf
+cat > "$SUPERVISOR_CONFIG" <<EOF
 [unix_http_server]
 file=/var/run/supervisor.sock
 chmod=0700
@@ -184,9 +195,10 @@ serverurl=unix:///var/run/supervisor.sock
 
 [program:llama-server]
 command=${LLAMA_SERVER_BIN} ${llama_args[*]}
-autostart=true
-autorestart=true
-startretries=5
+autostart=${LLAMA_AUTOSTART}
+autorestart=${LLAMA_AUTOSTART}
+startsecs=${LLAMA_STARTSECS}
+startretries=${LLAMA_STARTRETRIES}
 priority=10
 stdout_logfile=${LLAMA_LOG_FILE}
 stdout_logfile_maxbytes=100MB
@@ -196,7 +208,7 @@ stderr_logfile_maxbytes=100MB
 stderr_logfile_backups=3
 
 [program:worker]
-command=/bin/bash -c "${WAIT_BACKEND_SH} && LLAMA_SERVER_BIN=${LLAMA_SERVER_BIN} ACTIVE_MODEL=${ACTIVE_MODEL} python worker.py --host 0.0.0.0 --port ${WORKER_PORT} --gpu-id ${GPU_ID} --backend-server-url ${BACKEND_URL}"
+command=/bin/bash -c "${WAIT_BACKEND_SH} && LLAMA_SERVER_BIN=${LLAMA_SERVER_BIN} ACTIVE_MODEL=${ACTIVE_MODEL} exec /opt/venv/bin/python worker.py --host 0.0.0.0 --port ${WORKER_PORT} --gpu-id ${GPU_ID} --backend-server-url ${BACKEND_URL}"
 autostart=true
 autorestart=true
 startretries=5
@@ -209,5 +221,21 @@ stderr_logfile_maxbytes=100MB
 stderr_logfile_backups=3
 EOF
 
-echo "[entrypoint] exec supervisord (llama-server + worker)"
-exec /usr/bin/supervisord -c /etc/supervisor/conf.d/supervisord.conf
+if [ "$STATE_HEAD_ENABLED" = "1" ]; then
+    bash /app/docker/state-head-supervisor.sh >> "$SUPERVISOR_CONFIG"
+    cat >> "$SUPERVISOR_CONFIG" <<EOF
+
+[program:backend-supervisor]
+command=/usr/bin/python3 /app/docker/supervise-backend.py ${BACKEND_URL}/health
+autostart=true
+autorestart=true
+startsecs=0
+priority=40
+stdout_logfile=/dev/stdout
+stdout_logfile_maxbytes=0
+redirect_stderr=true
+EOF
+fi
+
+echo "[entrypoint] exec supervisord (state-head enabled: ${STATE_HEAD_ENABLED})"
+exec /usr/bin/supervisord -c "$SUPERVISOR_CONFIG"

@@ -89,8 +89,8 @@ setsid -f bash orchestrator/run_orch_robot.sh </dev/null >/dev/null 2>&1
 ### state head（OneJev 带置信度的 E2 状态；机器人/AGV 脚本默认开）
 
 `run_orch_robot.sh` 与 `run_orch_agv.sh` 默认启用（`ORCH_STATE_HEAD=1`），其它启动脚本仍默认关。
-开启后由子模块 `VlmRunner` 按独立节拍（默认 1s）请求旁挂的
-`omnillm-state-head:22520`（`POST /v1/state`）；状态帧由 `VlmRunner.offer_frame` 从
+开启后由子模块 `VlmRunner` 按独立节拍（默认 1s）请求 `ORCH_STATE_URL` 的
+`POST /v1/state`，合并部署时使用后端 Service 的 `22520` 端口。状态帧由 `VlmRunner.offer_frame` 从
 25fps 视频流按 `ORCH_STATE_FPS`（默认 2.0）抽帧，并按帧 `t` 对齐人脸框、画 3×3 九宫格（`ORCH_VLM_BOX_DRAW=1` 时再叠红框）。模型为 **OneJev 1.6-0.8B**（Flide），
 用 typed-question 回答 13~14 个 closed-enum 问题，输出
 `Social_State_Schema_v2_1_Lite` 的 E2（`{label, confidence}`）。部署、接口与 GPU0

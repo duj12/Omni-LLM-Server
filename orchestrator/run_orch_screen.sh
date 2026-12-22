@@ -120,7 +120,7 @@ export ORCH_OMNI_VISION="${ORCH_OMNI_VISION:-1}"
 export ORCH_VLM_BOX_DRAW="${ORCH_VLM_BOX_DRAW:-1}"
 # 两阶段描述：起点全量 + 后续断句触发 / 定时触发；经 AgentAction.vlm 发送。
 export ORCH_OMNI_DESCRIBE="${ORCH_OMNI_DESCRIBE:-1}"
-# state head（带置信度的 E2 状态）—— **旁挂容器** omnillm-state-head:22520。
+# state head（带置信度的 E2 状态）—— 合并后端容器的 :22520。
 #   0（默认）= 完全不调，行为与今天逐字节一致（纯文本 E0）。
 #   1        = 调；schema §3 的枚举槽位全部由它答（独立 1s 节拍），
 #              文本只出两行描述。见下方 ORCH_TEXT_DESC_ONLY。

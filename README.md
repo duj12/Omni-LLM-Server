@@ -115,29 +115,23 @@ docker compose -f docker-compose.cpp.yml down
 - 两条链在编排侧并行、各自约 1Hz 刷新并在状态中合并成完整 8 键；
   OneJev 关闭时编排退回纯文本 E0 状态。
 
-模型目录：`checkpoints/onejev-1.6-0.8b/`（与其它模型一起从 SVN 同步；
-`docker/build-image.sh` 单独暂存进 `omnillm-state-head` 镜像）。模型缺失时镜像仍可构建，
-容器 `/health` 返回 503，编排自动退回 E0，不影响主对话链路。
+CI 将 `checkpoints/onejev-1.6-0.8b/` 打包到 `omnillm-cpp-backend`。本地无模型构建可用 `/models/onejev-1.6-0.8b` 挂载。state-head 默认关闭，启用后和 Omni 在同一个容器内运行。
 
 ### 构建与启动
 
 ```bash
-# 已包含在全量构建中（docker/build-image.sh 同时构建 cpp-worker-backend 与 state-head）
 ./docker/build-image.sh
 
-# 106 启动：⚠️ 用 --no-deps，避免 compose 连带 recreate omni 容器
-docker compose -f docker-compose.cpp.yml --profile state-head up -d --no-deps state-head
-curl -s http://127.0.0.1:22520/health          # {"ok":true,"backend":"onejev",...}
+# 示例：两张 RTX 3090，state-head 使用容器内第一张卡。
+ACTIVE_MODEL=qwen3omni CPP_GPU_ID=0,1 MTMD_BACKEND_DEVICE=CUDA1 \
+  LLAMA_SERVER_EXTRA_ARGS='-c 200000 --parallel 10' \
+  docker compose -f docker-compose.cpp.yml -f docker-compose.state-head.yml up -d cpp-worker-backend
+curl -fsS http://127.0.0.1:22520/health
 ```
 
-**与 omni 共卡 GPU0（默认）的约束**：
+在 Kubernetes 中，在后端 Pod 设置 `STATE_HEAD_ENABLED=1`，并为现有后端 Service 增加 `22520` 端口。Gateway 继续使用 `22400`，编排配置 `ORCH_STATE_HEAD=1` 和 `ORCH_STATE_URL=http://<后端Service>:22520`。两个端点分别检查健康状态。
 
-- state head 默认 `STATE_GPU_ID=0`，与 `cpp-worker-backend` 共用 GPU0，常驻约 2.6GB；
-- `omni` 必须使用 `LLAMA_SERVER_EXTRA_ARGS=-c 200000 --parallel 10`（`.env` 默认值），
-  256k KV 会把 GPU0 挤爆导致 state head 加载 OOM；
-- **重启 omni 前先 `docker stop omni-llm-state-head`**，等 omni 预分配完 KV 再启动
-  state head；直接 `compose up -d state-head` 可能触发 omni 被 recreate，务必带 `--no-deps`；
-- `STATE_SESSION_CACHE_GB` 必须有上限（默认 `0.5`），否则 flide 会吃光剩余显存。
+Supervisor 等 llama 就绪后再启动 Flide。llama 退出后，会先停止 state-head 进程，等 Flide 释放显存再重新加载 llama。保留上一版镜像标签和 Service 配置可回滚到独立容器部署。原独立容器如果占用宿主机 `22520` 或共用 GPU，切换到合并版前需先停止。
 
 ### 接口
 
@@ -179,7 +173,8 @@ curl -s http://127.0.0.1:22520/v1/state -H 'Content-Type: application/json' -d '
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `STATE_MODEL_DIR` | `onejev-1.6-0.8b` | `checkpoints/` 下的模型子目录 |
-| `STATE_GPU_ID` | `0` | 运行 GPU（默认与 omni 共用 GPU0） |
+| `STATE_HEAD_ENABLED` | `0` | 设为 `1` 在后端容器内启动 state-head |
+| `STATE_DEVICE` | `cuda:0` | state-head 使用的容器内 CUDA 设备 |
 | `STATE_HEAD_HOST_PORT` | `22520` | 宿主机映射端口 |
 | `STATE_REPLICAS` | `1` | flide 推理副本数（容器内 `22521+i`） |
 | `STATE_REPLICA_SPREAD` | `0` | 0=所有副本共用 GPU0；1=按副本摊到不同卡（需放开多卡） |
@@ -270,18 +265,12 @@ turn#1: TTFT=0.23s in_audio=9.0s in_video=9.0s reply=1.2s (120ch, 240ch/s)
 
 ## 六、CI（GitLab）
 
-`.gitlab-ci.yml` 构建并推送三个镜像：
-- **`omnillm-cpp-backend`**（worker + 后端：C++ llama 服务 + worker.py + VAD/TurnSense）
-- **`omnillm-gateway`**（gateway 网页入口，不加载模型）
-- **`omnillm-state-head`**（OneJev/Flide typed-question 状态模型 + state head 门面，:22520）
+`.gitlab-ci.yml` 发布两个镜像。
 
-流程：
-1. `svn export svn://svn-local.xmov.ai/repository/AlgModels/OmniLLM/latest ./checkpoints`（按分支映射；
-   含 `qwen3omni-gguf/fsmn-vad-onnx/TurnSense` 与可选的 `onejev-1.6-0.8b/`）
-2. `docker/build-image.sh`（git clone llama.cpp-omni + 模型打包进 cpp 镜像，state 模型单独打包进
-   state-head 镜像；模型缺失时只告警不失败）
-3. `docker build` gateway 镜像
-4. push 三个镜像并打 tag（`omnillm-cpp-backend` / `omnillm-gateway` / `omnillm-state-head`）
+- `omnillm-cpp-backend` 包含 C++ llama、Worker、VAD/TurnSense，以及可选启动的 OneJev/Flide state-head。
+- `omnillm-gateway` 提供网页入口。
+
+CI 先同步 SVN 模型并检查发布所需的 Qwen3-Omni、mmproj 和 OneJev 权重。`docker/build-image.sh --require-state-model` 构建后端镜像，分别打包 Omni 与 OneJev 模型层。Gateway 单独构建。两个镜像构建成功后才打标签并推送。
 
 ---
 
@@ -292,10 +281,10 @@ Omni-LLM-Server/
 ├── checkpoints/              # 模型权重（gitignored，CI/SVN 生成）
 │   └── onejev-1.6-0.8b/      # OneJev 状态模型（state head，可选）
 ├── docker-compose.cpp.yml    # C++ backend + state-head 部署（qwen3omni 推荐）
-├── docker/Dockerfile.cpp-worker-backend  # 镜像（llama.cpp-omni git clone）
-├── docker/Dockerfile.state-head          # OneJev state head 镜像
+├── docker-compose.state-head.yml         # 启用 state-head 并映射 22520
+├── docker/Dockerfile.cpp-worker-backend  # 合并镜像
 ├── docker/entrypoint-cpp-worker-backend.sh
-├── docker/entrypoint-state-head.sh
+├── docker/state-head-supervisor.sh
 ├── gateway.py                # gateway（网页入口 :8006）
 ├── worker.py                 # worker（转发 :22400）
 ├── state_head/               # OneJev/Flide 状态门面（POST /v1/state :22520）

@@ -6,6 +6,7 @@
 #       - llama-omni-server (MiniCPM-o) or llama-qwen3omni-server (Qwen3-Omni)
 #         backend on 127.0.0.1:22500
 #       - Python worker on 0.0.0.0:22400, forwarding to the local backend
+#       - optional state-head on 0.0.0.0:22520
 #
 # Model directory layout (default ./checkpoints, overridable via MODEL_HOST_PATH):
 #   MODEL_HOST_PATH/
@@ -17,6 +18,7 @@
 #       vision/ audio/ tts/ token2wav-gguf/
 #     fsmn-vad-onnx/                 # FSMN-VAD (model_quant.onnx)
 #     TurnSense/                     # TurnSense (pretrained_models/v1.0/model_int8.onnx)
+#     onejev-1.6-0.8b/               # optional state-head
 #
 # Usage:
 #   mkdir -p certs data
@@ -55,6 +57,25 @@ services:
       VAD_CHUNK_SIZE: "${VAD_CHUNK_SIZE:-1000}"
       TS_INCOMPLETE_WAIT_MS: "${TS_INCOMPLETE_WAIT_MS:-900}"
       TS_INVALID_THRESHOLD: "${TS_INVALID_THRESHOLD:-0.9}"
+      # state-head 默认关闭，在同一容器内按下列配置启动。
+      STATE_HEAD_ENABLED: "${STATE_HEAD_ENABLED:-0}"
+      STATE_DEVICE: "${STATE_DEVICE:-cuda:0}"
+      STATE_MODEL_DIR: "${STATE_MODEL_DIR:-onejev-1.6-0.8b}"
+      STATE_REPLICAS: "${STATE_REPLICAS:-1}"
+      STATE_REPLICA_SPREAD: "${STATE_REPLICA_SPREAD:-0}"
+      STATE_BATCH_WINDOW_MS: "${STATE_BATCH_WINDOW_MS:-3}"
+      STATE_GATHER_MS: "${STATE_GATHER_MS:-2}"
+      STATE_PLANNERS: "${STATE_PLANNERS:-4}"
+      STATE_FRONTENDS: "${STATE_FRONTENDS:-2}"
+      STATE_NO_CUDA_GRAPHS: "${STATE_NO_CUDA_GRAPHS:-1}"
+      STATE_SESSION_CACHE_GB: "${STATE_SESSION_CACHE_GB:-0.5}"
+      STATE_MAX_MEDIA_PX: "${STATE_MAX_MEDIA_PX:-640}"
+      STATE_TIMEOUT_S: "${STATE_TIMEOUT_S:-3.0}"
+      STATE_TIER2: "${STATE_TIER2:-0}"
+      # 槽位白名单**默认值**：空 = 问全套。编排侧每次请求都带
+      # `ORCH_STATE_SLOTS`，以请求为准；这个 env 只在不带 `slots` 的
+      # 调用方（手工 curl / bench）下生效。
+      STATE_SLOTS: "${STATE_SLOTS:-}"
     volumes:
       # 统一模型目录：项目内 checkpoints/（含 qwen3omni-gguf/、fsmn-vad-onnx/、TurnSense/）
       # 默认挂 ./checkpoints，可用 MODEL_HOST_PATH 覆盖为别处（如 SVN 下载目录）。
@@ -151,67 +172,6 @@ services:
     depends_on:
       cpp-worker-backend:
         condition: service_healthy
-    restart: unless-stopped
-    logging:
-      driver: json-file
-      options: { max-size: "50m", max-file: "3" }
-
-  # ---------------------------------------------------------------------------
-  # state head：typed-question 决策模型（OneJev/Flide），输出带置信度的 E2 状态。
-  #
-  # ⚠️ 三条运维约定：
-  #   1. **默认不启动**（profiles），要 `--profile state-head up -d state-head`；
-  #   2. `device_ids` 默认 **GPU0 = 与 cpp-worker-backend 同一张卡**（不加卡）；
-  #      因此 `depends_on` 让 omni 先加载完、KV 预分配好，state head 再进；
-  #   3. **重启 omni 前先 `docker stop omni-llm-state-head`**，否则 omni 重新
-  #      预分配 KV 可能失败（反向顺序 compose 管不到）。
-  # ---------------------------------------------------------------------------
-  state-head:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.state-head
-    image: omnillm-state-head:dev
-    container_name: omni-llm-state-head
-    profiles: [ "state-head" ]
-    environment:
-      STATE_MODEL_DIR: "${STATE_MODEL_DIR:-onejev-1.6-0.8b}"
-      STATE_REPLICAS: "${STATE_REPLICAS:-1}"
-      STATE_REPLICA_SPREAD: "${STATE_REPLICA_SPREAD:-0}"
-      STATE_BATCH_WINDOW_MS: "${STATE_BATCH_WINDOW_MS:-3}"
-      STATE_GATHER_MS: "${STATE_GATHER_MS:-2}"
-      STATE_PLANNERS: "${STATE_PLANNERS:-4}"
-      STATE_FRONTENDS: "${STATE_FRONTENDS:-2}"
-      STATE_NO_CUDA_GRAPHS: "${STATE_NO_CUDA_GRAPHS:-1}"
-      STATE_SESSION_CACHE_GB: "${STATE_SESSION_CACHE_GB:-0.5}"
-      STATE_MAX_MEDIA_PX: "${STATE_MAX_MEDIA_PX:-640}"
-      STATE_TIMEOUT_S: "${STATE_TIMEOUT_S:-3.0}"
-      STATE_TIER2: "${STATE_TIER2:-0}"
-      # 槽位白名单**默认值**：空 = 问全套。编排侧每次请求都带
-      # `ORCH_STATE_SLOTS`，以请求为准；这个 env 只在不带 `slots` 的
-      # 调用方（手工 curl / bench）下生效。
-      STATE_SLOTS: "${STATE_SLOTS:-}"
-    ports:
-      - "${STATE_HEAD_HOST_PORT:-22520}:22520"
-    volumes:
-      # 镜像里没打包模型时（build 时 checkpoints/<STATE_MODEL_DIR> 缺失），
-      # 走这条挂载。两处都没有时 /health 返回 503，编排侧退回纯文本 E0。
-      - ${MODEL_HOST_PATH:-./checkpoints}:/models:ro
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              device_ids: [ "${STATE_GPU_ID:-0}" ]
-              capabilities: [ gpu ]
-    depends_on:
-      cpp-worker-backend:
-        condition: service_healthy
-    healthcheck:
-      test: [ "CMD", "curl", "-sf", "http://127.0.0.1:22520/health" ]
-      interval: 15s
-      timeout: 5s
-      retries: 40
-      start_period: 180s
     restart: unless-stopped
     logging:
       driver: json-file

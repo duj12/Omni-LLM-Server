@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # ============================================================================
-# 构建 worker 镜像（可选把模型打包进镜像）
+# 构建 worker + state-head 镜像（可选把模型打包进镜像）
 #
 # 用法：
-#   ./docker/build-image.sh                 # 默认打包模型进镜像（qwen3omni+VAD+TurnSense）
+#   ./docker/build-image.sh                 # 默认打包可用的 Omni 和 OneJev 模型
 #   ./docker/build-image.sh --no-bundle     # 不打包（运行时挂载 /models）
+#   ./docker/build-image.sh --require-state-model # 发布版缺少 OneJev 权重时失败
 #   ./docker/build-image.sh --push          # 打包并推送（需 REGISTRY/IMAGE_TAG 环境变量）
 #
 # 模型打包原理：
@@ -22,22 +23,30 @@ cd "$(dirname "$0")/.."   # 项目根
 
 BUNDLE=1    # 默认打包模型进镜像；--no-bundle 关闭（开发/调试用挂载）
 PUSH=0
+REQUIRE_STATE_MODEL=0
 for arg in "$@"; do
     case "$arg" in
         --no-bundle) BUNDLE=0 ;;
         --push)      PUSH=1 ;;
+        --require-state-model) REQUIRE_STATE_MODEL=1 ;;
     esac
 done
 
 BUNDLE_DIR=".bundle-checkpoints"
-#: state head 的暂存根**必须**与 cpp 分开：cpp 镜像整份 COPY
-#: .bundle-checkpoints/checkpoints/，混进去会让 20G 的镜像再胖 2~4G。
+# 独立暂存，OneJev 更新时可复用 Omni 的模型层。
 STATE_BUNDLE_DIR=".bundle-state"
 STATE_MODEL_DIR="${STATE_MODEL_DIR:-onejev-1.6-0.8b}"
 LLAMA_SRC_DIR=".llama-src"
 # 默认源码目录（宿主机 clone 的 duj12/dev，含最新代码）；可用 --llama-src 覆盖
 DEFAULT_LLAMA_SRC="../llama.cpp-omni-dev"
 LLAMA_SRC="${LLAMA_SRC:-$DEFAULT_LLAMA_SRC}"
+
+if [ "$REQUIRE_STATE_MODEL" = "1" ] && {
+    [ "$BUNDLE" != "1" ] || [ ! -s "checkpoints/${STATE_MODEL_DIR}/model.safetensors" ];
+}; then
+    echo "[build-image] ERROR: release requires checkpoints/${STATE_MODEL_DIR}/model.safetensors" >&2
+    exit 1
+fi
 
 cleanup() {
     if [ -d "$BUNDLE_DIR" ]; then
@@ -93,12 +102,11 @@ else
 fi
 
 # ---- state head 模型（独立暂存根）------------------------------------------
-# ⚠️ 模型缺失时**只告警不失败**：这样 CI 能在模型还没上传 SVN 的阶段先把
-#    镜像链跑通，state_head 起不来只影响它自己（/health 503 → 编排退回 E0）。
+# 本地构建可以省略 OneJev，由启用 state-head 的容器挂载模型。
 STATE_BUNDLE=0
 if [ "$BUNDLE" = "1" ]; then
     rm -rf "$STATE_BUNDLE_DIR"
-    if [ -d "checkpoints/${STATE_MODEL_DIR}" ]; then
+    if [ -s "checkpoints/${STATE_MODEL_DIR}/model.safetensors" ]; then
         mkdir -p "$STATE_BUNDLE_DIR/checkpoints"
         echo "[build-image]   staging state model ${STATE_MODEL_DIR}"
         if ! cp -Lrl "checkpoints/${STATE_MODEL_DIR}" "$STATE_BUNDLE_DIR/checkpoints/${STATE_MODEL_DIR}"; then
@@ -107,8 +115,7 @@ if [ "$BUNDLE" = "1" ]; then
         fi
         STATE_BUNDLE=1
     else
-        echo "[build-image] WARNING: checkpoints/${STATE_MODEL_DIR} not found;" \
-             "state-head 镜像将不含模型（运行时可挂载 /models）" >&2
+        echo "[build-image] WARNING: checkpoints/${STATE_MODEL_DIR}/model.safetensors missing; mount OneJev at /models if needed" >&2
     fi
 fi
 
@@ -116,16 +123,16 @@ echo "[build-image] docker build (bundle_models=${BUNDLE}, bundle_state=${STATE_
 docker compose -f docker-compose.cpp.yml build \
     --build-arg "BUNDLE_MODELS=${BUNDLE}" \
     --build-arg "BUNDLE_STATE=${STATE_BUNDLE}" \
-    cpp-worker-backend state-head
+    --build-arg "STATE_MODEL_DIR=${STATE_MODEL_DIR}" \
+    cpp-worker-backend
 
 if [ "$PUSH" = "1" ]; then
     : "${REGISTRY:?REGISTRY required for --push}"
     : "${IMAGE_TAG:?IMAGE_TAG required for --push}"
-    for name in omnillm-cpp-backend omnillm-state-head; do
-        echo "[build-image] pushing ${REGISTRY}/${name}:${IMAGE_TAG} ..."
-        docker tag "${name}:dev" "${REGISTRY}/${name}:${IMAGE_TAG}"
-        docker push "${REGISTRY}/${name}:${IMAGE_TAG}"
-    done
+    target="${REGISTRY}/omnillm-cpp-backend:${IMAGE_TAG}"
+    echo "[build-image] pushing $target ..."
+    docker tag omnillm-cpp-backend:dev "$target"
+    docker push "$target"
 fi
 
 echo "[build-image] done"

@@ -111,9 +111,9 @@ k=12 时 0.5 会被放大成 0.45→0.45 但 0.9 会放大成 0.89→0.89… 总
 | `STATE_INCLUDE_LIGHTING` | `1` | 是否问 `env.lighting` |
 | `STATE_WARMUP` | `1` | 启动后台预热（不阻塞 `/health`） |
 | `STATE_REPLICAS` | `1` | entypoint 起几个 flide（端口 22521+i） |
-| `STATE_SESSION_CACHE_GB` | `0.5` | flide 前缀缓存上限。**不设就是"模型起来后剩下的全用"**——与 omni 共卡时会把 GPU0 吃到只剩 1.9GB；0 = 不传参 |
+| `STATE_SESSION_CACHE_GB` | `0.5` | flide 前缀缓存上限。设为 `0` 才由 Flide 自动决定缓存大小 |
 
-`flide serve` 的合批参数在 `docker/entrypoint-state-head.sh` 里：
+`flide serve` 的合批参数在 `docker/state-head-supervisor.sh` 里：
 `STATE_BATCH_WINDOW_MS`（默认 3）、`--frontends 2`、`--planners 4`、
 `STATE_NO_CUDA_GRAPHS`（与 omni 共卡必须为 1）。
 
@@ -203,20 +203,16 @@ python -m state_head.bench_sop --clips /data/.../assets/video/sop --stage both \
 
 ## 部署
 
-作为第三个镜像挂在现有 CI 链上（`omnillm-state-head`），模型由
-`docker/build-image.sh` 从 `checkpoints/<STATE_MODEL_DIR>` **单独**暂存到
-`.bundle-state/`（不能塞进 cpp 镜像的 `.bundle-checkpoints/`，那会让 20G 的
-cpp 镜像再多 2~4G）。
+state-head 随 `omnillm-cpp-backend` 镜像发布，默认关闭。CI 从 `checkpoints/<STATE_MODEL_DIR>` 将 OneJev 打包到镜像的 `/app/checkpoints`。本地构建也可将模型挂载到 `/models`。Worker 与 Flide 使用各自独立的 Python 环境。
 
 ```bash
-# 106
-docker compose -f docker-compose.cpp.yml --profile state-head up -d state-head
-curl -s http://127.0.0.1:22520/health
+docker compose -f docker-compose.cpp.yml -f docker-compose.state-head.yml up -d cpp-worker-backend
+curl -fsS http://127.0.0.1:22520/health
 ```
 
-⚠️ **重启 omni 前先停 state head**（`docker stop omni-llm-state-head`），
-否则 omni 重新预分配 KV 可能失败；`depends_on: service_healthy` 保证的是
-反过来的顺序（omni 先占好 KV，state head 再进）。
+Compose 覆盖文件设置 `STATE_HEAD_ENABLED=1`，并映射宿主机端口 `22520`。GPU 由后端容器统一分配，Flide 默认使用容器内的 `cuda:0`。Kubernetes 部署时，在同一个后端 Pod 中开启此变量，在 Service 中添加 `22520`，并将编排服务的 `ORCH_STATE_URL` 指向该端口。
+
+Supervisor 等 llama 的健康接口返回 HTTP 200 后才启动 state-head。llama 退出时，Supervisor 会先停止 Flide，再恢复 llama 和 state-head。启用此方案前请核对共卡显存预算，测试环境可参考根目录 README 的双卡参数。`22520/health` 单独反映 state-head 的状态，Worker 继续通过 `22400/health` 探测。
 
 ## 文件
 
