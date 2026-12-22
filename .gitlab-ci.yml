@@ -37,6 +37,9 @@ stages:
 
 build_image:
   stage: build
+  # Cold builds download PyTorch and CUDA wheels for Flide. At the observed
+  # mirror speed, the first dependency install can take several hours.
+  timeout: 2h
   only:
     - dev
     - qa

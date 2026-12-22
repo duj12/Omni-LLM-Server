@@ -13,7 +13,7 @@ ARG CUDA_VERSION=12.8.1
 ARG UBUNTU_VERSION=22.04
 ARG BUNDLE_MODELS=0
 ARG BUNDLE_STATE=0
-ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+ARG PIP_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple/
 
 FROM harbor.xmov.ai/xmov/cuda:${CUDA_VERSION}-devel-ubuntu${UBUNTU_VERSION} AS cpp-build
 
