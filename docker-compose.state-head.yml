@@ -1,7 +1,5 @@
-# Apply after docker-compose.cpp.yml to enable and publish the state-head API.
+# Apply after docker-compose.cpp.yml to publish the state-head API.
 services:
   cpp-worker-backend:
-    environment:
-      STATE_HEAD_ENABLED: "1"
     ports:
       - "${STATE_HEAD_HOST_PORT:-22520}:22520"

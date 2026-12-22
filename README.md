@@ -115,7 +115,7 @@ docker compose -f docker-compose.cpp.yml down
 - 两条链在编排侧并行、各自约 1Hz 刷新并在状态中合并成完整 8 键；
   OneJev 关闭时编排退回纯文本 E0 状态。
 
-CI 将 `checkpoints/onejev-1.6-0.8b/` 打包到 `omnillm-cpp-backend`。本地无模型构建可用 `/models/onejev-1.6-0.8b` 挂载。state-head 默认关闭，启用后和 Omni 在同一个容器内运行。
+CI 将 `checkpoints/onejev-1.6-0.8b/` 打包到 `omnillm-cpp-backend`。本地无模型构建可用 `/models/onejev-1.6-0.8b` 挂载。state-head 默认和 Omni 在同一个容器内启动。设 `STATE_HEAD_ENABLED=0` 可关闭。
 
 ### 构建与启动
 
@@ -129,7 +129,7 @@ ACTIVE_MODEL=qwen3omni CPP_GPU_ID=0,1 MTMD_BACKEND_DEVICE=CUDA1 \
 curl -fsS http://127.0.0.1:22520/health
 ```
 
-在 Kubernetes 中，在后端 Pod 设置 `STATE_HEAD_ENABLED=1`，并为现有后端 Service 增加 `22520` 端口。Gateway 继续使用 `22400`，编排配置 `ORCH_STATE_HEAD=1` 和 `ORCH_STATE_URL=http://<后端Service>:22520`。两个端点分别检查健康状态。
+在 Kubernetes 中，为现有后端 Service 增加 `22520` 端口。Gateway 继续使用 `22400`，编排配置 `ORCH_STATE_HEAD=1` 和 `ORCH_STATE_URL=http://<后端Service>:22520`。两个端点分别检查健康状态。
 
 Supervisor 等 llama 就绪后再启动 Flide。llama 退出后，会先停止 state-head 进程，等 Flide 释放显存再重新加载 llama。保留上一版镜像标签和 Service 配置可回滚到独立容器部署。原独立容器如果占用宿主机 `22520` 或共用 GPU，切换到合并版前需先停止。
 
@@ -173,7 +173,7 @@ curl -s http://127.0.0.1:22520/v1/state -H 'Content-Type: application/json' -d '
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `STATE_MODEL_DIR` | `onejev-1.6-0.8b` | `checkpoints/` 下的模型子目录 |
-| `STATE_HEAD_ENABLED` | `0` | 设为 `1` 在后端容器内启动 state-head |
+| `STATE_HEAD_ENABLED` | `1` | 默认启动 state-head，设为 `0` 可关闭 |
 | `STATE_DEVICE` | `cuda:0` | state-head 使用的容器内 CUDA 设备 |
 | `STATE_HEAD_HOST_PORT` | `22520` | 宿主机映射端口 |
 | `STATE_REPLICAS` | `1` | flide 推理副本数（容器内 `22521+i`） |
@@ -281,7 +281,7 @@ Omni-LLM-Server/
 ├── checkpoints/              # 模型权重（gitignored，CI/SVN 生成）
 │   └── onejev-1.6-0.8b/      # OneJev 状态模型（state head，可选）
 ├── docker-compose.cpp.yml    # C++ backend + state-head 部署（qwen3omni 推荐）
-├── docker-compose.state-head.yml         # 启用 state-head 并映射 22520
+├── docker-compose.state-head.yml         # 映射 state-head 端口 22520
 ├── docker/Dockerfile.cpp-worker-backend  # 合并镜像
 ├── docker/entrypoint-cpp-worker-backend.sh
 ├── docker/state-head-supervisor.sh

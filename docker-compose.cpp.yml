@@ -57,8 +57,8 @@ services:
       VAD_CHUNK_SIZE: "${VAD_CHUNK_SIZE:-1000}"
       TS_INCOMPLETE_WAIT_MS: "${TS_INCOMPLETE_WAIT_MS:-900}"
       TS_INVALID_THRESHOLD: "${TS_INVALID_THRESHOLD:-0.9}"
-      # state-head 默认关闭，在同一容器内按下列配置启动。
-      STATE_HEAD_ENABLED: "${STATE_HEAD_ENABLED:-0}"
+      # state-head 默认启动，在同一容器内按下列配置启动。
+      STATE_HEAD_ENABLED: "${STATE_HEAD_ENABLED:-1}"
       STATE_DEVICE: "${STATE_DEVICE:-cuda:0}"
       STATE_MODEL_DIR: "${STATE_MODEL_DIR:-onejev-1.6-0.8b}"
       STATE_REPLICAS: "${STATE_REPLICAS:-1}"

@@ -203,14 +203,14 @@ python -m state_head.bench_sop --clips /data/.../assets/video/sop --stage both \
 
 ## 部署
 
-state-head 随 `omnillm-cpp-backend` 镜像发布，默认关闭。CI 从 `checkpoints/<STATE_MODEL_DIR>` 将 OneJev 打包到镜像的 `/app/checkpoints`。本地构建也可将模型挂载到 `/models`。Worker 与 Flide 使用各自独立的 Python 环境。
+state-head 随 `omnillm-cpp-backend` 镜像发布，默认启动。设 `STATE_HEAD_ENABLED=0` 可关闭。CI 从 `checkpoints/<STATE_MODEL_DIR>` 将 OneJev 打包到镜像的 `/app/checkpoints`。本地构建也可将模型挂载到 `/models`。Worker 与 Flide 使用各自独立的 Python 环境。
 
 ```bash
 docker compose -f docker-compose.cpp.yml -f docker-compose.state-head.yml up -d cpp-worker-backend
 curl -fsS http://127.0.0.1:22520/health
 ```
 
-Compose 覆盖文件设置 `STATE_HEAD_ENABLED=1`，并映射宿主机端口 `22520`。GPU 由后端容器统一分配，Flide 默认使用容器内的 `cuda:0`。Kubernetes 部署时，在同一个后端 Pod 中开启此变量，在 Service 中添加 `22520`，并将编排服务的 `ORCH_STATE_URL` 指向该端口。
+Compose 覆盖文件映射宿主机端口 `22520`。GPU 由后端容器统一分配，Flide 默认使用容器内的 `cuda:0`。Kubernetes 部署时，在后端 Service 中添加 `22520`，并将编排服务的 `ORCH_STATE_URL` 指向该端口。
 
 Supervisor 等 llama 的健康接口返回 HTTP 200 后才启动 state-head。llama 退出时，Supervisor 会先停止 Flide，再恢复 llama 和 state-head。启用此方案前请核对共卡显存预算，测试环境可参考根目录 README 的双卡参数。`22520/health` 单独反映 state-head 的状态，Worker 继续通过 `22400/health` 探测。
 
