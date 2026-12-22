@@ -210,6 +210,9 @@ def build_ffmpeg_cmd(out_path: str, width: int, height: int, fps: float, *,
     else:
         cmd += ["-an"]
     cmd += ["-c:v", "libx264", "-preset", preset, "-crf", str(crf),
+            # 2fps 下 B 帧带来 3×0.5s 的解码重排延迟，不支持 edit list 的
+            # 播放器开头 ~1.5s 空白、声音先到 —— 禁掉（压缩收益可忽略）。
+            "-bf", "0",
             "-pix_fmt", "yuv420p", "-movflags", "+faststart", out_path]
     return cmd
 
@@ -313,6 +316,10 @@ class AlignedVlmRenderer:
         proc = None
         win = "vlm-aligned-replay"
         cv2 = None
+        #: 右上角实时帧率：按时间轴相邻帧的实际 t_ms 间隔换算（hold 同一帧
+        #: 时保持上一帧的值），比写死配置 fps 更能暴露实际供帧节奏。
+        prev_t: Optional[int] = None
+        fps_label = f"fps: {self.fps:g}"
         try:
             if self.show:
                 try:
@@ -324,6 +331,10 @@ class AlignedVlmRenderer:
                           " —— 继续但无窗口")
                     self.show = False
             for row in rows:
+                t_ms = int(row.get("t_ms") or 0)
+                if prev_t is not None and t_ms > prev_t:
+                    fps_label = f"fps: {1000.0 / (t_ms - prev_t):.2f}"
+                prev_t = t_ms
                 img = _decode_jpeg(_load_ref(row.get("ref")))
                 if img is None:
                     dropped += 1
@@ -334,7 +345,7 @@ class AlignedVlmRenderer:
                         desc_msg=row.get("desc"),
                         jev_empty="JEV: (尚无对应结果)",
                         desc_empty="DESC: (尚无对应结果)",
-                        fps_label=f"fps: {self.fps:g}",
+                        fps_label=fps_label,
                         kind_label=frame_kind_label(row))
                 h, w = img.shape[:2]
                 if self.out_path and proc is None:
