@@ -10,8 +10,11 @@
 #
 # Default PyPI Linux wheels for torch 2.12+ are CUDA 13.0 (cu130) and need
 # driver >= 580. Target machines still commonly run CUDA 12.x drivers, so pin
-# the cu126 builds. Install with:
-#   --extra-index-url https://download.pytorch.org/whl/cu126
+# the cu126 builds. Install those two wheels first from
+# https://download.pytorch.org/whl/cu126 with --no-deps, then install this
+# file from the regular PyPI mirror. Do not add the PyTorch index as
+# --extra-index-url: it also lists packages such as sympy and points them at
+# files.pythonhosted.org.
 # torchvision must stay pinned to the matching torch release; an unpinned
 # latest torchvision would pull torch back to 2.14.
 torch==2.12.1+cu126
