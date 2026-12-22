@@ -96,7 +96,7 @@ export G1_FACE_DEBUG="${G1_FACE_DEBUG:-0}"
 # 主说话人没在说 ⇒ 送 ASR 的音频换成静音，背景人声根本进不了 ASR。
 export ORCH_ASR_LIP_GATE="${ORCH_ASR_LIP_GATE:-apply}"
 export ORCH_ASR_LIP_HOLD_MS="${ORCH_ASR_LIP_HOLD_MS:-500}"
-export ORCH_ASR_LIP_PREROLL_MS="${ORCH_ASR_LIP_PREROLL_MS:-1000}"
+export ORCH_ASR_LIP_PREROLL_MS="${ORCH_ASR_LIP_PREROLL_MS:-300}"
 export ORCH_ASR_LIP_STALE_MS="${ORCH_ASR_LIP_STALE_MS:-1500}"
 # 切分（多脸/静音）与事件确认分开：这里用 apply。
 # **换人切分按「逐脸 speaking」判定**：上一张在说话的脸不说了、现在换成
