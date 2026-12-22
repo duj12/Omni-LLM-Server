@@ -19,4 +19,6 @@
 # latest torchvision would pull torch back to 2.14.
 torch==2.12.1+cu126
 torchvision==0.27.1+cu126
+# Pin below flide's <0.7 cap: 0.6.2 drops fla.modules.convolution and breaks warmup.
+flash-linear-attention==0.6.0
 flide==0.1.16
