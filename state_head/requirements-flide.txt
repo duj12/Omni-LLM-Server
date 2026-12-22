@@ -7,5 +7,13 @@
 #
 # `flash-linear-attention` 在部分版本上需要 nvcc 现场编译 —— Dockerfile 的
 # builder 阶段因此用 cuda devel 镜像；预编译轮子可用时它不会触发编译。
+#
+# Default PyPI Linux wheels for torch 2.12+ are CUDA 13.0 (cu130) and need
+# driver >= 580. Target machines still commonly run CUDA 12.x drivers, so pin
+# the cu126 builds. Install with:
+#   --extra-index-url https://download.pytorch.org/whl/cu126
+# torchvision must stay pinned to the matching torch release; an unpinned
+# latest torchvision would pull torch back to 2.14.
+torch==2.12.1+cu126
+torchvision==0.27.1+cu126
 flide==0.1.16
-torchvision

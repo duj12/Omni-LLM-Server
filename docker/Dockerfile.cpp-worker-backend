@@ -14,6 +14,8 @@ ARG UBUNTU_VERSION=22.04
 ARG BUNDLE_MODELS=0
 ARG BUNDLE_STATE=0
 ARG PIP_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple/
+# Flide torch/torchvision wheels use CUDA 12.6 and run on driver 525+ / CUDA 12.x.
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cu126
 
 FROM harbor.xmov.ai/xmov/cuda:${CUDA_VERSION}-devel-ubuntu${UBUNTU_VERSION} AS cpp-build
 
@@ -69,6 +71,7 @@ RUN cmake -S . -B build -G Ninja \
 FROM harbor.xmov.ai/xmov/cuda:${CUDA_VERSION}-devel-ubuntu${UBUNTU_VERSION} AS state-head-venv
 
 ARG PIP_INDEX_URL
+ARG TORCH_INDEX_URL
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
@@ -96,10 +99,13 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     /opt/state-head-venv/bin/pip install --index-url "${PIP_INDEX_URL}" \
         -r requirements-service.txt \
     && /opt/state-head-venv/bin/pip install --index-url "${PIP_INDEX_URL}" \
+        --extra-index-url "${TORCH_INDEX_URL}" \
         -r requirements-flide.txt \
     && /opt/state-head-venv/bin/python -c "import torch, flide; \
 print('torch', torch.__version__, 'cuda', torch.version.cuda, \
-      'flide', getattr(flide, '__version__', '?'))"
+      'flide', getattr(flide, '__version__', '?')); \
+assert '+cu126' in torch.__version__, torch.__version__; \
+assert torch.version.cuda and torch.version.cuda.startswith('12.'), torch.version.cuda"
 
 FROM harbor.xmov.ai/xmov/cuda:${CUDA_VERSION}-runtime-ubuntu${UBUNTU_VERSION} AS runtime-base
 
