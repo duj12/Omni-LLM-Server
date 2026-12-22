@@ -953,9 +953,15 @@ class InteractionDownstream:
             dict(ev.state or {}), dict(ev.confidence or {}),
             int(ev.latency_ms or 0), str(ev.model or ""),
             list(ev.source_frame_ids or []))
+        meta = ""
+        if ev.n_frames:
+            meta = f" box_draw={int(ev.box_draw)} 帧数={ev.n_frames} fps={ev.fps:g}"
+            if ev.box_draw and ev.box_wait_ms is not None:
+                meta += f" 等框={ev.box_wait_ms:.0f}ms"
         logger.info("[%s] [VLM state] stage=%s %dms 模型=%s 槽位=%d"
-                    "（VlmRunner）", self.session_id, ev.stage,
-                    ev.latency_ms, ev.model or "-", len(ev.state or {}))
+                    "（VlmRunner）%s", self.session_id, ev.stage,
+                    ev.latency_ms, ev.model or "-", len(ev.state or {}),
+                    meta)
 
     def _on_vlm_description_update(self, ev: VlmDescriptionUpdate) -> None:
         """管理器已接受的 Omni 描述（空/无变化已在管理器过滤）。"""
@@ -965,8 +971,16 @@ class InteractionDownstream:
         self._emit_vlm_desc(
             int(ev.t) * 1000 // 16000, ev.stage, text,
             source_frame_id=ev.source_frame_id)
-        logger.info("[%s] VLM 描述已更新（stage=%s）%d 字（VlmRunner）：%r",
-                    self.session_id, ev.stage, len(text), text[:400])
+        meta = ""
+        if ev.fps:
+            meta = f" box_draw={int(ev.box_draw)}"
+            if ev.kv_frames:
+                meta += f" KV累计帧={ev.kv_frames}"
+            meta += f" fps={ev.fps:g}"
+            if ev.box_draw and ev.box_wait_ms is not None:
+                meta += f" 等框={ev.box_wait_ms:.0f}ms"
+        logger.info("[%s] VLM 描述已更新（stage=%s）%d 字（VlmRunner）%s：%r",
+                    self.session_id, ev.stage, len(text), meta, text[:400])
 
     def _on_vlm_vision_update(self, ev: VlmVisionUpdate) -> None:
         """管理器合成的八键视觉快照 → IC `apply_vision` / Agent 视觉背景。"""

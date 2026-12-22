@@ -53,15 +53,14 @@ def _node(label: str, conf: float = 0.9) -> dict:
 #: 一份典型的 full 轮 E2（形状取自 `state_head/assemble.py` 的输出）。
 E2_FULL = {
     "ATTENTION": {"orientation": _node("facing_camera", 0.91),
-                  "gaze": _node("at_screen", 0.77)},
+                  "gaze": _node("at_camera", 0.77)},
     "ACTION": {"events": [{"type": "nod", "count": 2, "confidence": 0.82}]},
     "EMOTION": {"visual": _node("satisfied", 0.66)},
     "BEHAVIOR": {"posture": _node("standing", 0.9),
                  "motion": _node("stationary", 0.85),
                  "activity": _node("working", 0.4),
                  "duration_s": 6},
-    "RELATION": {"person_count": 1, "interaction": _node("talking", 0.7),
-                 "target": _node("camera_or_device", 0.8)},
+    "RELATION": {"person_count": 1, "interaction": _node("conversation", 0.7)},
     "ENV": {"scene": _node("office", 0.88), "lighting": _node("bright", 0.75)},
     "POSITION": {"region": _node("center", 0.72)},
 }
@@ -495,8 +494,7 @@ E2_GONE = {
                  "activity": {"label": None, "confidence": None},
                  "duration_s": None},
     "RELATION": {"person_count": None,
-                 "interaction": {"label": None, "confidence": None},
-                 "target": {"label": None, "confidence": None}},
+                 "interaction": {"label": None, "confidence": None}},
     "ENV": {"scene": {"label": "office", "confidence": 0.8},
             "lighting": {"label": "bright", "confidence": 0.7}},
     "POSITION": {"region": {"label": None, "confidence": None}},
@@ -592,9 +590,9 @@ def t_state_head_contract() -> None:
 
     full = build_questions(stage="full")
     turn = build_questions(stage="turn")
-    check(len(full) == 14, f"full = 14 问（§3 全枚举槽位）：{len(full)}")
+    check(len(full) == 13, f"full = 13 问（§3 全枚举槽位）：{len(full)}")
     check(len(turn) == 13 and "env.scene" not in turn,
-          f"turn = 13 问、不含 env.scene：{len(turn)}")
+          f"turn = 12 问、不含 env.scene：{len(turn)}")
     check("act.type" in full and "env.scene" in full, "act.type / env.scene 都在 full 里")
     check(not any(q.split(".")[0] == "act" and q != "act.type" for q in full),
           "不再按动作类别拆 noul（没有 act.nod / act.wave …），act.count 已下线")
@@ -612,7 +610,7 @@ def t_state_head_contract() -> None:
           "box_draw=True 题集 id / 题数不变")
     person_qids = ("attn.orientation", "attn.gaze", "act.type", "emo.visual",
                    "beh.posture", "beh.motion", "beh.activity",
-                   "rel.target", "pos.region")
+                   "pos.region")
     for qid in person_qids:
         ins = box[qid]["instructions"]
         check("红色人脸框" in ins and "次数最多" in ins,
@@ -620,7 +618,7 @@ def t_state_head_contract() -> None:
         check("主要人物" not in ins, f"{qid}：红框题面不再说主要人物")
         check("红色人脸框" not in full[qid]["instructions"],
               f"{qid}：默认题面不含红框")
-    for qid in ("attn.orientation", "attn.gaze", "rel.target", "pos.region"):
+    for qid in ("attn.orientation", "attn.gaze", "pos.region"):
         check("主要人物" in full[qid]["instructions"],
               f"{qid}：默认仍分析主要人物")
     for qid in ("person_visible", "rel.person_count", "rel.interaction",

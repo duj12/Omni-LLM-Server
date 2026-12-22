@@ -35,12 +35,9 @@ ATTENTION_ORIENTATION: Dict[str, str] = {
 }
 
 ATTENTION_GAZE: Dict[str, str] = {
-    "at_camera": "注视镜头",
-    "at_screen": "注视屏幕",
-    "at_person": "看着某人",
-    "at_object": "看着某物",
-    "wandering": "视线游移",
-    "unknown": "无法判断",
+    "at_camera": "看向摄像头（正对）：人物视线朝向镜头，呈现正视镜头或与镜头对视的状态。",
+    "at_others": "看向其他：人物视线朝向镜头以外的方向。",
+    "unknown": "无法判断：人物眼部被遮挡，无法判断其视线方向。",
 }
 
 #: 短时动作 —— **一个多选一的 ``choice``**，对应 schema §3 的
@@ -58,18 +55,18 @@ ACTION_TYPES: Dict[str, str] = {
     "nod": "点头",
     "shake_head": "摇头",
     "wave": "挥手",
-    "point": "指向",
+    "point": "指向(用手或手指指向某个物体、人物或方向)",
     "thumbs_up": "竖大拇指",
     "raise_hand": "举手",
     "clap": "鼓掌",
     "hand_over_object": "递交物品",
     "other": "有其他明显动作，但不属于上述类别",
-    "none": "最近 1 到 2 秒内没有明显动作",
+    "none": "最近 1 秒内没有明显动作",
 }
 
 #: 短时动作的观测窗口。写进 instructions：没有这个锚，模型会把"上一分钟
 #: 做过的手势"当成当前动作（SOP07 的失败模式）。
-ACTION_WINDOW_HINT = "最近 1 到 2 秒内"
+ACTION_WINDOW_HINT = "最近 1 秒内"
 
 EMOTION_LABELS: Dict[str, str] = {
     "happy": "高兴（明显微笑、外放愉快）",
@@ -121,19 +118,13 @@ PERSON_COUNT: Dict[str, str] = {
 }
 
 INTERACTION: Dict[str, str] = {
-    "none": "人物之间没有可观察的互动",
-    "talking": "人物之间在交谈",
-    "facing_each_other": "人物相互朝向（面对面），不一定是交谈",
-    "cooperating": "人物在协作",
-    "other": "有其他可观察互动",
-    "unknown": "无法判断",
-}
-
-REL_TARGET: Dict[str, str] = {
-    "another_person": "另一人",
-    "camera_or_device": "镜头或设备",
-    "object": "物体",
-    "none": "没有交互对象",
+    "none": "画面中不存在可观察的人物交互",
+    "conversation": "人物之间进行交谈",
+    "cooperating": "人物之间共同完成某项任务或活动",
+    "interacting_with_device": "人物与拍摄镜头或设备进行交互，例如共同注视摄像头或对镜头作出回应",
+    "interacting_with_object": "人物与镜头或设备以外的其他物体进行交互",
+    "moving_together": "多个人物一起移动，例如同行、并排行走或列队行进",
+    "other": "存在其他可观察的人物交互",
     "unknown": "无法判断",
 }
 
@@ -191,7 +182,7 @@ def build_questions(stage: str = "turn", tier2: bool = False,
                     slots=None, box_draw: bool = False) -> Dict[str, Dict[str, Any]]:
     """组装本轮题集。
 
-    ``stage="turn"`` = 13 问（不含 ``env.scene``），``"full"`` = 14 问。
+    ``stage="turn"`` = 12 问（不含 ``env.scene``），``"full"`` = 13 问。
     题数是延迟的主旋钮，全部由 env 控制、不改代码：
 
     * ``include_scene`` —— 默认 ``stage == "full"``（场景类型是静态的，
@@ -236,16 +227,26 @@ def build_questions(stage: str = "turn", tier2: bool = False,
         f"{subject}的身体朝向镜头是哪种？合并身体与头部的朝向，取整体可见朝向。{hint}",
         ATTENTION_ORIENTATION)
     q["attn.gaze"] = _choice(
-        f"{subject}的视线落在哪里？朝向正对镜头不代表在注视镜头。{hint}",
+        f"{subject}的视线主要朝向哪里？"
+        "优先根据眼睛朝向判断，其次结合头部朝向判断。"
+        f"{hint}",
         ATTENTION_GAZE)
 
     # ---- 2. ACTION（一个 10 选 1）------------------------------------- #
+    # q["act.type"] = _choice(
+    #     f"{ACTION_WINDOW_HINT}，{scene_person}做了下面哪一个动作？"
+    #     "只选一个最明显的；动作在生成时已经结束、但落在观测窗口内也算。"
+    #     "这段时间没有明显动作就选 none；有明显动作但不属于前八类才选 other。"
+    #     f"{hint}",
+    #     ACTION_TYPES)
     q["act.type"] = _choice(
-        f"{ACTION_WINDOW_HINT}，{scene_person}做了下面哪一个动作？"
-        "只选一个最明显的；动作在生成时已经结束、但落在观测窗口内也算。"
-        "这段时间没有明显动作就选 none；有明显动作但不属于前八类才选 other。"
+        f"{scene_person}做了下面哪一个动作？"
+        "只选一个最明显的；"
+        "这段时间没有明显动作就选 none；"
+        "存在明显动作但不属于上述类别时选 other。"
         f"{hint}",
         ACTION_TYPES)
+
 
     # ---- 3. EMOTION（**纯视觉**；语音侧在编排侧晚融合）---------------- #
     #
@@ -273,8 +274,8 @@ def build_questions(stage: str = "turn", tier2: bool = False,
     q["rel.person_count"] = _choice(
         "画面里一共有几个人？", PERSON_COUNT)
     q["rel.interaction"] = _choice(
-        "人物之间存在什么可观察的互动？", INTERACTION)
-    q["rel.target"] = _choice(f"{subject}当前在与什么交互？{hint}", REL_TARGET)
+        "画面中是否存在可观察的人物交互？如果存在，属于哪种类型？",
+        INTERACTION)
 
     # ---- 6. ENV ------------------------------------------------------- #
     if include_scene is None:

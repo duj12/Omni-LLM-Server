@@ -62,8 +62,7 @@ SOP_EXPECT: Dict[str, Dict[str, Any]] = {
                             "angry", "sad"}},
     "10_2": {"beh.motion": {"moving_away"}},
     "11": {"rel.person_count": {2},
-           "rel.interaction": {"talking", "facing_each_other"},
-           "rel.target": {"another_person"}},
+           "rel.interaction": {"conversation", "cooperating"}},
 }
 
 MIME = ".jpg"

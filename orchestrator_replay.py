@@ -118,7 +118,7 @@ TTS_SR = 24000          # 服务端 TTS 输出采样率
 DEFAULT_HOST = "192.168.89.104"
 
 #: 没给任何输入文件时的默认回放片（仓库相对路径，`resolve_asset` 兜底解析）。
-DEFAULT_VIDEO = "test_data/video/09_1026.mkv"
+DEFAULT_VIDEO = "test_data/video/robot-M11.mp4"
 
 #: ``--save-video`` 的缺省输出（固定文件名，跑一次覆盖一次；要留哪一次的
 #: 结果就显式给路径）。传空串（``--save-video ""``）关闭录像。

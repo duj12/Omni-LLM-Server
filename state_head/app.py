@@ -29,7 +29,7 @@
       "state": { ...E2 §4.3... },
       "confidence": {"ATTENTION.orientation": 0.71, ...},
       "latency_ms": 312, "model": "OneJev1.6-0.8B",
-      "backend": "onejev", "stage": "turn", "n_questions": 13
+      "backend": "onejev", "stage": "turn", "n_questions": 12
     }
 
 ## 为什么 ``transcript`` / ``asr_emotion`` 收下却不用
@@ -113,7 +113,7 @@ class Settings:
         self.max_px = _env_int("STATE_MAX_MEDIA_PX", 640)
         self.jpeg_quality = _env_int("STATE_JPEG_QUALITY", 85)
         self.person_p = _env_float("STATE_PERSON_VISIBLE_P", 0.5)
-        self.action_p = _env_float("STATE_ACTION_P", 0.5)
+        self.action_p = _env_float("STATE_ACTION_P", 0.0)
         self.enum_min_conf = _env_float("STATE_ENUM_MIN_CONF", 0.0)
         self.max_events = _env_int("STATE_ACTION_MAX_EVENTS", 2)
         self.default_tier2 = _env_bool("STATE_TIER2", False)
@@ -121,7 +121,7 @@ class Settings:
         self.warmup = _env_bool("STATE_WARMUP", True)
         self.model_dir = os.environ.get("STATE_MODEL_DIR", "onejev-1.6-0.8b")
         #: 场景/任务提示（模型卡 ``state.task``）。空 = 不发，行为不变。
-        self.context = os.environ.get("STATE_CONTEXT", "")
+        self.context = os.environ.get("STATE_CONTEXT", "你是一个交互设备上的摄像头画面分析助手，负责识别人物状态、动作及社交交互。")
         #: 槽位白名单（``STATE_SLOTS``）：非空则**只问这些**，题数与延迟同步
         #: 下降。空 / ``all`` / ``*`` = 问全套。默认那 4 个零样本实测可靠的
         #: 槽位由编排侧的 ``ORCH_STATE_SLOTS`` 决定，这里两处必须一致 ——

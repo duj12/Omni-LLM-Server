@@ -28,6 +28,7 @@ UNMAPPABLE = "__unmappable__"
 SLOT_ENUMS: Dict[str, Tuple[str, ...]] = {
     "ATTENTION.orientation": ("facing_camera", "angled", "sideways",
                               "back_to_camera", "unknown"),
+    # TODO: JEV 题集 gaze 已合并为 at_others（非摄像头），eval 枚举与 _GAZE 映射待同步
     "ATTENTION.gaze": ("at_camera", "at_screen", "at_person", "at_object",
                        "wandering", "unknown"),
     "ACTION.type": ("nod", "shake_head", "wave", "point", "thumbs_up",

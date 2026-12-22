@@ -45,7 +45,6 @@ _SLOT_PATHS: Dict[str, tuple] = {
     "beh.activity": ("BEHAVIOR", "activity"),
     "rel.person_count": ("RELATION", "person_count"),
     "rel.interaction": ("RELATION", "interaction"),
-    "rel.target": ("RELATION", "target"),
     "env.scene": ("ENV", "scene"),
     "env.lighting": ("ENV", "lighting"),
     "pos.region": ("POSITION", "region"),
@@ -219,8 +218,6 @@ def assemble(answers: Dict[str, Any], *, stage: str = "turn",
         "RELATION": {
             "person_count": person_count,
             "interaction": _enum(answers.get("rel.interaction", {}), enum_min_conf)
-            if visible else {"label": None, "confidence": None},
-            "target": _enum(answers.get("rel.target", {}), enum_min_conf)
             if visible else {"label": None, "confidence": None},
         },
         "ENV": {

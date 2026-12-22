@@ -1,6 +1,6 @@
 # state_head —— 带置信度的 2.1-lite 状态输出
 
-一个**旁挂**的 HTTP 服务：吃几帧 JPEG，吐 `Social_State_Schema_v2_1_Lite.md`
+一个**旁挂**的 HTTP 服务：吃几帧 JPEG，吐 `Social_State_Schema_v2_2_Lite.md`
 的 **E2** 状态块（每个槽位 `{label, confidence}`）。
 
 它替掉的是"让 Qwen3-Omni 用自然语言描述画面、再从文本里猜枚举值"那条路 ——
@@ -30,7 +30,7 @@ Qwen3-Omni **不退休**：它继续负责必须用自由文本表达的槽位
 {
   "frames_b64": ["<裸 base64 或 data URL>", "<1 秒前那帧>"],  // 2 帧走 video，1 帧走 image
   "fps": 1.0,
-  "stage": "turn",          // turn=13 问 / full=14 问（多 env.scene）
+  "stage": "turn",          // turn=12 问 / full=13 问（多 env.scene）
   "tier2": false,           // 已作废的空操作（动作合并成 act.type 一题）
   "session_id": "abc"       // 只用于"同会话不重复打"，跨会话完全并发
 }
@@ -47,7 +47,7 @@ Qwen3-Omni **不退休**：它继续负责必须用自由文本表达的槽位
              "BEHAVIOR": {...}, "RELATION": {...}, "ENV": {...}, "POSITION": {...} },
   "confidence": {"ATTENTION.orientation": 0.71, "ACTION.events[0]": 0.83, ...},
   "latency_ms": 312, "model": "OneJev1.6-0.8B", "backend": "onejev",
-  "stage": "turn", "n_questions": 14
+  "stage": "turn", "n_questions": 12
 }
 ```
 
@@ -61,16 +61,17 @@ Qwen3-Omni **不退休**：它继续负责必须用自由文本表达的槽位
 | 题 id | schema 槽位 |
 |---|---|
 | `person_visible` | 非 schema 字段：§5.1 `null` / `[]` 的门控 |
-| `attn.orientation` / `attn.gaze` | `ATTENTION` |
-| `act.type` | `ACTION.events[].type` —— **一个 10 选 1**（8 类 + `other` + `none`） |
+| `attn.orientation` / `attn.gaze` | `ATTENTION`（gaze 为 **3 选 1**：`at_camera` / `at_others` / `unknown`） |
+| `act.type` | `ACTION.events[].type` —— **一个 10 选 1**（8 类 + `other` + `none`，观测窗口**最近 1 秒**） |
 | `emo.visual` | `EMOTION.visual`（`label` / `conflict` 由编排侧晚融合） |
 | `beh.posture` / `motion` / `activity` | `BEHAVIOR`（`duration_s` 恒 `null`：时长题已下线） |
-| `rel.person_count` / `interaction` / `target` | `RELATION` |
+| `rel.person_count` / `interaction` | `RELATION`（`rel.target` 已下线，交互对象并入 `interaction` 词表） |
 | `env.scene` / `env.lighting` | `ENV`（`objects` 是自由文本） |
 | `pos.region` | `POSITION.region`（`relative_positions` 是自由文本） |
 
 `act.type` 选 `none` ⇒ `events=[]`（观察到、确实没有）；选 `other` ⇒
 `{"type": "other"}`，具体是什么由文本描述补。**一拍最多 1 条事件**。
+`STATE_ACTION_P` 默认 `0.0`：动作不再按概率拦，选了 `none` / `unknown` 才落空。
 
 ### 三条空值语义（schema §5.1，别混）
 
@@ -103,12 +104,13 @@ k=12 时 0.5 会被放大成 0.45→0.45 但 0.9 会放大成 0.89→0.89… 总
 | `STATE_MAX_MEDIA_PX` | `640` | 发前缩图的长边（0=不缩）。延迟主旋钮之一 |
 | `STATE_JPEG_QUALITY` | `85` | 缩图后的重编码质量 |
 | `STATE_PERSON_VISIBLE_P` | `0.5` | 人可见判定阈值 |
-| `STATE_ACTION_P` | `0.5` | 动作入 `events[]` 的阈值 |
+| `STATE_ACTION_P` | `0.0` | 动作入 `events[]` 的概率阈值；默认 0 = 不拦（只有 `none` / `unknown` 落 `[]`） |
 | `STATE_ACTION_MAX_EVENTS` | `2` | `events[]` 最多几条 |
 | `STATE_ENUM_MIN_CONF` | `0.0` | 低于此值退 `unknown`（默认不拦，按实测调） |
 | `STATE_TIER2` | `0` | **已作废**（动作合并成 `act.type` 一题后不再按长尾裁剪；参数留着兼容） |
 | `STATE_SLOTS` | 空 | **槽位白名单默认值**（逗号分隔题集 id）。空/`all`/`*` = 问全套（13~14 问）；非空只问这几项，`person_visible` 永远问。编排侧每次请求都带 `slots`（来自 `ORCH_STATE_SLOTS`）**以请求为准**，这个 env 只对不带 `slots` 的调用方（curl/bench）生效 |
 | `STATE_INCLUDE_LIGHTING` | `1` | 是否问 `env.lighting` |
+| `STATE_CONTEXT` | `你是一个交互设备上的摄像头画面分析助手，负责识别人物状态、动作及社交交互。` | 场景/任务提示（模型卡 `state.task`）；空 = 不发，行为不变 |
 | `STATE_WARMUP` | `1` | 启动后台预热（不阻塞 `/health`） |
 | `STATE_REPLICAS` | `1` | entypoint 起几个 flide（端口 22521+i） |
 | `STATE_SESSION_CACHE_GB` | `0.5` | flide 前缀缓存上限。设为 `0` 才由 Flide 自动决定缓存大小 |

@@ -25,12 +25,17 @@
     python vlm_replay.py --video xx.mkv --save-video out.mp4 --mode face
     python vlm_replay.py --video xx.mkv --save-video out.mp4 --mode vlm \
         --vlm-frame-kind state
+    python vlm_replay.py videos_dir/ --save-video out_dir/ --no-show --mute
+        # 位置参数给目录 = 批量：回放目录下全部视频（仅顶层），逐个存成
+        # out_dir/<同名>.mp4；不传 --save-video 则默认存 vlm_out/ 目录。
+        # 什么都不传 = 默认批量回放 test_data/video/ 下全部视频
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
 import base64
+import copy
 import json
 import os
 import shutil
@@ -48,11 +53,17 @@ from vlm_aligned import AlignedVlmRenderer, build_ffmpeg_cmd
 
 #: 默认编排服务地址（与 `orchestrator_replay.py` 保持一致，即内部测试服务）。
 DEFAULT_HOST = rep.DEFAULT_HOST
-#: 没给任何输入文件时的默认回放片（仓库相对路径，`resolve_asset` 兜底解析）。
-DEFAULT_VIDEO = rep.DEFAULT_VIDEO
+#: 没给任何输入时的默认批量回放目录（仓库相对路径，`resolve_asset` 兜底
+#: 解析；即 `rep.DEFAULT_VIDEO` 所在目录，目录下全部视频逐个回放）。
+DEFAULT_VIDEO_DIR = "test_data/video/robot-M11.mp4"
 #: `--save-video` 的缺省输出（固定文件名，跑一次覆盖一次；要留哪一次的
 #: 结果就显式给路径）。传空串（``--save-video ""``）关闭录像。
 DEFAULT_SAVE_VIDEO = "vlm_out.mp4"
+#: 位置参数分流与目录批量扫描共用的视频扩展名。
+VIDEO_EXTS = (".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv", ".ts")
+#: 目录批量模式没显式传 `--save-video` 时的缺省输出目录
+#: （由 `DEFAULT_SAVE_VIDEO` 去后缀导出，即 `vlm_out/`）。
+BATCH_SAVE_DIR = os.path.splitext(DEFAULT_SAVE_VIDEO)[0]
 #: 缺省播放模式：face = 按人脸服务 fps 播放原视频并叠框
 DEFAULT_MODE = "vlm"  # "face" or "vlm"
 #: `--mode vlm` 的播放/录像帧率（jev fps = 2）
@@ -779,20 +790,67 @@ async def main_async(args) -> int:
     return 1 if client.error else 0
 
 
+def _collect_dir_videos(src_dir: str) -> list:
+    """目录下全部视频文件（仅顶层、按文件名排序）。"""
+    return sorted(
+        os.path.join(src_dir, f) for f in os.listdir(src_dir)
+        if os.path.splitext(f)[1].lower() in VIDEO_EXTS
+        and os.path.isfile(os.path.join(src_dir, f)))
+
+
+async def run_batch(args, videos: list, save_dir: str) -> int:
+    """目录批量模式：逐个视频复用 `main_async` 回放，遇错即停。
+
+    `main_async` 会原地改写 `args.video` / `args.aec_mode` 等字段，
+    所以每个视频发一份浅拷贝，避免跨会话污染。
+    """
+    n = len(videos)
+    print(f"[批量] {n} 个视频"
+          + (f" → 存到 {save_dir}/" if save_dir else "（--save-video 为空，不录像）"))
+    for i, v in enumerate(videos, 1):
+        sub = copy.copy(args)
+        sub.video = v
+        sub.audio = ""
+        if save_dir:
+            stem = os.path.splitext(os.path.basename(v))[0]
+            sub.save_video = os.path.join(save_dir, stem + ".mp4")
+        print(f"  [{i}/{n}] {os.path.basename(v)}"
+              f" → {sub.save_video or '（不录像）'}")
+        rc = await main_async(sub)
+        if rc:
+            print(f"[批量] 在第 {i}/{n} 个中断：{os.path.basename(v)}")
+            return rc
+    return 0
+
+
 def main() -> None:
     p = build_parser()
     args = p.parse_args()
+    if not args.source and not args.audio and not args.video:
+        args.source = DEFAULT_VIDEO_DIR
+        print(f"[vlm_replay] 未指定输入，默认批量回放 {args.source}/ 下全部视频")
     if args.source:
         if args.audio or args.video:
             p.error("给了位置参数就不要再给 --audio/--video")
+        args.source = rep.resolve_asset(args.source)
+        if os.path.isdir(args.source):
+            videos = _collect_dir_videos(args.source)
+            if not videos:
+                p.error(f"目录里没有视频文件：{args.source}"
+                        f"（认的扩展名：{'/'.join(VIDEO_EXTS)}）")
+            if args.save_video == DEFAULT_SAVE_VIDEO:   # 用户没显式传 → 缺省目录
+                args.save_video = BATCH_SAVE_DIR
+            if args.save_video:
+                if os.path.isfile(args.save_video) or \
+                        args.save_video.lower().endswith(".mp4"):
+                    p.error("输入是目录时 --save-video 必须也是目录")
+                os.makedirs(args.save_video, exist_ok=True)
+            raise SystemExit(asyncio.run(run_batch(args, videos, args.save_video)))
         ext = os.path.splitext(args.source)[1].lower()
-        if ext in (".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv", ".ts"):
+        if ext in VIDEO_EXTS:
             args.video = args.source
         else:
             args.audio = args.source
-    if not args.audio and not args.video:
-        args.video = DEFAULT_VIDEO
-        print(f"[vlm_replay] 未指定输入，默认回放 {args.video}")
     if args.audio and args.video:
         p.error("--audio 与 --video 二选一（视频会自动抽音轨）")
     raise SystemExit(asyncio.run(main_async(args)))
