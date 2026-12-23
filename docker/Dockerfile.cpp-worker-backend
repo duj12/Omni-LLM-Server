@@ -98,8 +98,10 @@ COPY state_head/requirements-flide.txt ./requirements-flide.txt
 RUN --mount=type=cache,target=/root/.cache/pip \
     /opt/state-head-venv/bin/pip install --index-url "${PIP_INDEX_URL}" \
         -r requirements-service.txt \
+    && /opt/state-head-venv/bin/pip install --no-deps \
+        --index-url "${TORCH_INDEX_URL}" \
+        torch==2.12.1+cu126 torchvision==0.27.1+cu126 \
     && /opt/state-head-venv/bin/pip install --index-url "${PIP_INDEX_URL}" \
-        --extra-index-url "${TORCH_INDEX_URL}" \
         -r requirements-flide.txt \
     && /opt/state-head-venv/bin/python -c "import torch, flide; \
 print('torch', torch.__version__, 'cuda', torch.version.cuda, \
