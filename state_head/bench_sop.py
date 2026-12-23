@@ -222,7 +222,7 @@ def sample_windows(frames: List[str], n: int, win: int = 2) -> List[List[str]]:
     只看**最后两帧**会系统性漏掉动作 —— 手势/转身往往在片段中段，末尾已经
     恢复原状。2026-11-19 实测：只看尾部时 07_1 判成 `ACTION.events=[]`
     （0.0），改分窗后才看得到。
-    2fps 提频重跑：``--fps 2 --win-frames 3``（0.5s 间距 × 3 帧，与线上一致）。
+    2fps 提频重跑：``--fps 2 --win-frames 4``（0.5s 间距 × 4 帧，与线上一致）。
     """
     if len(frames) <= win:
         return [frames]

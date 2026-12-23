@@ -299,7 +299,7 @@ class Settings:
     omni_state_timeout_s: float = field(default_factory=lambda: float(
         os.environ.get("ORCH_STATE_TIMEOUT_S", "0.8")))
     #: 送给 state head 的帧数。**未设/空 = None（跟 fps 自动）**：
-    #: int(round(fps))+1，铺满 1s 时间轴（fps=1 → 2 帧、fps=2 → 3 帧）；
+    #: int(round(fps*2))，铺满 2s 时间轴（fps=1 → 2 帧、fps=2 → 4 帧）；
     #: 只有 1 帧时 state head 自动走 image 分支。显式给值才锁死
     #: （显式 0 会被钳成 1 帧）。回滚旧基线（1fps×2 帧）：
     #: ORCH_STATE_FPS=1.0（帧数自动跟成 2）。

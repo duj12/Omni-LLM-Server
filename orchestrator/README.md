@@ -107,7 +107,7 @@ setsid -f bash orchestrator/run_orch_robot.sh </dev/null >/dev/null 2>&1
 | `ORCH_STATE_INTERVAL_S` | `1.0` | Jev 独立节拍；0 = 跟随文本触发 |
 | `ORCH_STATE_STAGE` | `full` | `full` 含 `env.scene`（14 问） |
 | `ORCH_STATE_TIMEOUT_S` | `0.8` | 超时丢弃本轮 state |
-| `ORCH_STATE_FPS` / `ORCH_STATE_N_FRAMES` | `2.0` / 自动 | state 抽帧节拍与帧数（自动 = `int(fps)+1`） |
+| `ORCH_STATE_FPS` / `ORCH_STATE_N_FRAMES` | `2.0` / 自动 | state 抽帧节拍与帧数（自动 = `int(fps*2)`） |
 | `ORCH_VLM_FPS` | `2.0` | Qwen3-Omni 主流抽帧率（Runner 媒体时间门控） |
 | `ORCH_STATE_MAX_PX` | `640` | 发前缩图长边 |
 | `ORCH_STATE_SLOTS` | 空 | 槽位白名单；空 = 全量。非空仅作回滚，且与 `ORCH_TEXT_DESC_ONLY=1` 互斥 |

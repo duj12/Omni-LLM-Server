@@ -240,7 +240,7 @@ def build_questions(stage: str = "turn", tier2: bool = False,
     #     f"{hint}",
     #     ACTION_TYPES)
     q["act.type"] = _choice(
-        f"{scene_person}做了下面哪一个动作？"
+        f"{ACTION_WINDOW_HINT}，{scene_person}做了下面哪一个动作？"
         "只选一个最明显的；"
         "这段时间没有明显动作就选 none；"
         "存在明显动作但不属于上述类别时选 other。"

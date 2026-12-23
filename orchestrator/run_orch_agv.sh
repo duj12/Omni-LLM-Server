@@ -205,8 +205,8 @@ export ORCH_STATE_INTERVAL_S="${ORCH_STATE_INTERVAL_S:-1}"
 export ORCH_STATE_STAGE="${ORCH_STATE_STAGE:-full}"
 # 超时即丢弃本轮 state（文本那条不受影响）。0.8s ≈ 目标 P95 的 1.6 倍。
 export ORCH_STATE_TIMEOUT_S="${ORCH_STATE_TIMEOUT_S:-0.8}"
-# 送给 state head 的帧数（缺省跟 fps 自动：int(fps)+1，铺满 1s 时间轴
-# —— fps=2 → 3 帧；显式给值才锁死）
+# 送给 state head 的帧数（缺省跟 fps 自动：int(fps*2)，铺满 2s 时间轴
+# —— fps=2 → 4 帧；显式给值才锁死）
 export ORCH_STATE_N_FRAMES="${ORCH_STATE_N_FRAMES:-}"
 # 帧距的倒数，随请求发给 state head（Flide 按 1/fps 给 video 帧打时间戳，
 # 供帧间隔也由它推导。1.0 = 旧的 1fps 行为；须与 replay --omni-fps 配对）

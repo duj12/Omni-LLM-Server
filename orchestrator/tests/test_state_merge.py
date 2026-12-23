@@ -353,9 +353,9 @@ def t_state_client() -> None:
         check(cap.body.get("fps") == want,
               f"构造 fps={fps_kw} ⇒ 请求体 fps={cap.body.get('fps')}（期望 {want}）")
 
-    # 帧数缺省（None）跟 fps 自动：int(round(fps))+1，铺满 1s 时间轴
-    # （fps=1 → 2 帧、fps=2 → 3 帧）；显式 n_frames 锁死，0 被钳成 1。
-    for kw, want in (({"fps": 1.0}, 2), ({}, 3),
+    # 帧数缺省（None）跟 fps 自动：int(round(fps*2))，铺满 2s 时间轴
+    # （fps=1 → 2 帧、fps=2 → 4 帧）；显式 n_frames 锁死，0 被钳成 1。
+    for kw, want in (({"fps": 1.0}, 2), ({}, 4),
                      ({"fps": 1.0, "n_frames": None}, 2),
                      ({"fps": 1.0, "n_frames": 2}, 2),
                      ({"n_frames": 0}, 1)):
