@@ -3,7 +3,7 @@
 #
 # 默认机制：
 #   · Agent 服务走 192.168.89.103:50052
-#   · 人脸服务走 106:8775（robot-multi-asd，robot-multi-v2，多脸）
+#   · 人脸服务走 106:8777（real-board-asd-mirror，robot-multi-v2，多脸）
 #   · 声纹默认开启（ORCH_SPEAKER_VERIFY=1）
 #   · 唇动同步：Lip-Gate + Lip-Cut 均默认 apply（沿用机器人参数）
 #   · state head 默认开启（OneJev）
@@ -78,15 +78,16 @@ export ORCH_TTS_PAUSE_FADE_MS="${ORCH_TTS_PAUSE_FADE_MS:-1000}"
 export ORCH_TTS_RESUME_FADE_MS="${ORCH_TTS_RESUME_FADE_MS:-300}"
 
 # 人脸走按 session 隔离的远端服务，避免本地 .so 的进程级状态串扰。
-# AGV 用 106:8775（robot-multi-asd，protocol robot-multi-v2，多脸 6 路）。
+# AGV 用 106:8777（real-board-asd-mirror，robot-multi-v2，max_faces=4 / max_tracks=2）。
 # 必须用 "-" 保留显式空值；ORCH_FACE_SERVICE_URL= 才会回到本地 .so。
 # 本地 .so 仅适合单会话；需要时同时指定 ORCH_FACE_DB / ORCH_FACE_MODELS。
 export ORCH_ENABLE_FACE="${ORCH_ENABLE_FACE:-1}"
-export ORCH_FACE_SERVICE_URL="${ORCH_FACE_SERVICE_URL-http://192.168.89.106:8775}"
+export ORCH_FACE_SERVICE_URL="${ORCH_FACE_SERVICE_URL-http://192.168.89.106:8777}"
 export ORCH_FACE_SERVICE_TIMEOUT_S="${ORCH_FACE_SERVICE_TIMEOUT_S:-2.0}"
-# 8775 是 robot-multi-v2 协议，不是 8768 的 8PCM 门控变体，默认不带 PCM。
+# 8777 是 robot-multi-v2 协议，不是 8768 的 8PCM 门控变体，默认不带 PCM。
 export ORCH_FACE_PCM8="${ORCH_FACE_PCM8:-0}"
-# 8775（robot-multi-v2）的 /face/detect **必须带 wav_base64**，否则 422。
+# 8777（robot-multi-v2，speaking_contract=joint-v1）的 /face/detect
+# **必须带 wav_base64**，否则 422。
 # 用的就是 AEC 之后的单声道（回声已消，TTS 不会误触发唇动）。
 export ORCH_FACE_AUDIO="${ORCH_FACE_AUDIO:-wav}"
 export ORCH_FACE_AUDIO_FALLBACK="${ORCH_FACE_AUDIO_FALLBACK:-silence}"
